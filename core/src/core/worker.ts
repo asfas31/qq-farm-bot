@@ -1361,6 +1361,15 @@ async function handleApiCall(msg: any): Promise<void> {
                 case 'shareYishuHuanfuShop':
                     result = await require('../services/activity-center').shareYishuHuanfuShop();
                     break;
+                case 'importYishuHuanfuShareKey':
+                    result = await require('../services/activity-center').importYishuHuanfuShareKey(args[0], args[1]);
+                    break;
+                case 'forgetYishuHuanfuShareKey':
+                    result = await require('../services/activity-center').forgetYishuHuanfuShareKey(args[0]);
+                    break;
+                case 'listYishuHuanfuShareKeys':
+                    result = await require('../services/activity-center').listYishuHuanfuShareKeys();
+                    break;
                 case 'getPropsShop':
                     result = await require('../services/commerce').getPropsShop();
                     break;

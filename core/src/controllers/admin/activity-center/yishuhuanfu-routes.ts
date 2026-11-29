@@ -30,4 +30,14 @@ export function mountYishuHuanfuActivityRoutes({ app, ctx, withAccount, mountGet
     // 领取收购提成（cmd 99）。
     app.post('/api/activity-center/yishuhuanfu/commission/claim', withAccount((accountId: string) => ctx.provider.claimYishuHuanfuCommission(accountId)));
     app.post('/api/activity-center/yishuhuanfu/share', withAccount((accountId: string) => ctx.provider.shareYishuHuanfuShop(accountId)));
+    // 分享标识（11-28 热更后查价/卖薯必带）：按当天日期落盘，按 gid 管理。
+    app.get('/api/activity-center/yishuhuanfu/share-keys', withAccount((accountId: string) => (
+        ctx.provider.listYishuHuanfuShareKeys(accountId)
+    )));
+    app.post('/api/activity-center/yishuhuanfu/share-key', withAccount((accountId: string, req: Request) => (
+        ctx.provider.importYishuHuanfuShareKey(accountId, req.body?.gid, req.body?.shareKey ?? req.body?.key ?? req.body?.url)
+    )));
+    app.post('/api/activity-center/yishuhuanfu/share-key/remove', withAccount((accountId: string, req: Request) => (
+        ctx.provider.forgetYishuHuanfuShareKey(accountId, req.body?.gid)
+    )));
 }

@@ -514,8 +514,10 @@ export const useYishuHuanfuStore = defineStore('yishuhuanfu', () => {
       friendScanAt.value = finiteNumber(payload.scannedAt ?? payload.scanned_at) || Date.now()
       const scanned = finiteNumber(payload.scanned)
       const failed = finiteNumber(payload.failed)
-      notes.value.friends = text(payload.friendListError, payload.friend_list_error)
-        || (scanned === 0 ? '没有可查询的好友铺子'
+      // 后端已把「本账号被限 / 缺分享标识」写进 message，直接展示，避免只看到笼统的失败数。
+      notes.value.friends = text(payload.message)
+        || text(payload.friendListError, payload.friend_list_error)
+        || (scanned === 0 ? '没有可查询的铺子（请先分享或补录当天的分享标识）'
           : `已扫描 ${friendShops.value.length} 个铺子${failed ? `，${failed} 个查询失败` : ''}`)
       return true
     }

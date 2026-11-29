@@ -35,6 +35,9 @@ const YISHU_SKIP_SHOP_CODES = new Set([
     'YSHF_SHOP_UNKNOWN',
     // can_sell = false：这家铺子当前不收蜜薯，换下一家，不算整轮失败。
     'YSHF_SHOP_CLOSED',
+    // 11-28 热更：没有当天标识 / 本账号被限，都只是「这家卖不进去」。
+    'YSHF_SHARE_KEY_MISSING',
+    'YSHF_SHOP_LOOKUP_BLOCKED',
 ]);
 
 const DEFAULT_FRIEND_LIMIT = 20;

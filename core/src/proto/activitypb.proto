@@ -185,12 +185,12 @@ message YshfCatalogGoods {
     int64 index = 1;
     int64 price = 2;
     int64 status = 3;
-    // 该档限购数量：实机 1 / 28 / 40 / 50 / 10，与界面逐档一致。
+    // 该档限购总数：实机 1 / 28 / 40 / 50 / 10，与界面「限购 x/y」的分母一致。
     int64 limit = 4;
-    // 下面三个字段只在兑换过之后出现，实机均取值 1，疑似今日/累计兑换次数与
-    // 达上限标记，未取得跨多日的样本，不做语义断言。
+    // 2026-11-28 15:29 抓包实证：该档累计已兑换次数，剩余可兑 = limit − exchanged。
+    int64 exchanged = 6;
+    // 以下字段语义未取证，保留原始编号不做断言。
     int64 field_5 = 5;
-    int64 field_6 = 6;
     int64 field_7 = 7;
 }
 
@@ -217,13 +217,16 @@ message YshfShopBrief {
     int64 level = 4;
 }
 
-// 分享回包里的本人铺子信息（cmd 98），field 2 为分享 key。
+// 分享回包里的本人铺子信息（cmd 98）。
+// 2026-11-28 15:29 抓包纠正：2 号位是 32 位十六进制邀请码（GetShareKey 同值），
+// 真正要回传的是 5 号位 shop_ref 里的 UUID 分享标识，两者不能混用。
 message YshfSelfShop {
     int64 gid = 1;
-    string share_key = 2;
-    string avatar = 3;
-    int64 level = 4;
-    bytes field_5 = 5;
+    string invite_key = 2;
+    string openid_hash = 3;
+    int64 field_4 = 4;
+    YshfShopRef shop_ref = 5;
+    int64 field_6 = 6;
 }
 
 // cmd 92 结果：某铺子的今日行情。这是只读查询，不会产生成交。
@@ -279,9 +282,20 @@ message YshfClaimSeedRequest {
     YshfEmpty params = 191;
 }
 
+// cmd 92 / cmd 93 里的「好友铺子分享标识」。2026-11-28 热更后必带。
+message YshfShopRef {
+    int64 activity_id = 1;
+    int64 gid = 2;
+    string share_key = 3;
+}
+
 // cmd 92 查询指定铺子的今日行情。shop_gid 传本人 gid 即查自己铺子。
 message YshfShopQueryRequest {
-    message Params { int64 shop_gid = 1; }
+    message Params {
+        int64 shop_gid = 1;
+        // 查好友铺子时带对方当天标识；查自己铺子时不带。
+        YshfShopRef shop = 2;
+    }
     int64 activity_id = 1;
     int64 cmd = 2;
     Params params = 192;
@@ -292,6 +306,8 @@ message YshfSellRequest {
     message Params {
         int64 shop_gid = 1;
         int64 count = 2;
+        // 卖给好友铺子时必带对方当天标识。
+        YshfShopRef shop = 3;
     }
     int64 activity_id = 1;
     int64 cmd = 2;
@@ -376,8 +392,9 @@ message YshfExchangeReply {
     YshfExchangeGrant grant = 2;
     // 兑换后福气币余额，实机 62120 / 27120。
     int64 balance = 3;
-    int64 field_4 = 4;
-    int64 field_5 = 5;
+    // 本次兑换次数与兑后累计已兑，用于回写目录的「限购 剩余/上限」。
+    int64 count = 4;
+    int64 exchanged = 5;
 }
 
 // cmd 97 查询兑换目录。

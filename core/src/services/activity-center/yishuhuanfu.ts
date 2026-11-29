@@ -69,6 +69,9 @@ const FRIEND_SCAN_TTL_MS = 3 * 60 * 1000;
 const FRIEND_SCAN_DEFAULT_LIMIT = 40;
 const FRIEND_SCAN_MAX_LIMIT = 100;
 const FRIEND_SCAN_CONCURRENCY = 4;
+// 2026-11-28 热更：查价/卖薯必须带当天分享标识，且账号可能被限流。
+const FRIEND_SCAN_BATCH_GAP_MS = 350;
+const SHOP_LOOKUP_BLOCK_ABORT = 3;
 
 /**
  * 兑换目录（cmd 97）只下发序号与价格，商品由客户端静态配置按序号映射。
@@ -88,6 +91,18 @@ const YSHF_CATALOG_TEMPLATE: Record<number, { itemId: string; name: string; pric
     9: { itemId: '101623', name: '萌宠种子礼包', price: '35000' },
     10: { itemId: '80001', name: '化肥(1小时)', price: '7000' },
 };
+
+const shareKeyStore = require('../../models/store/yishu-share-keys');
+
+/** 1034184 不是链接失效，而是发起查询的账号被限；绝不能删掉别人能用的标识。 */
+function shopLookupBlockError(error: any): Error | null {
+    const text = `${error?.code || ''} ${error?.message || ''}`;
+    if (!/1034184/.test(text)) return null;
+    return Object.assign(new Error('本账号被限，标识都还在，换账号再查/卖'), {
+        code: 'YSHF_SHOP_LOOKUP_BLOCKED',
+        retryAfterMs: 60_000,
+    });
+}
 
 function createYishuHuanfuActivityService(deps: any) {
     const {
@@ -116,7 +131,7 @@ function createYishuHuanfuActivityService(deps: any) {
     // 因此每日动作按服务器日期在本地记账，服务端报错时再回滚。
     let seedClaimedDateKey = '';
     let sharedDateKey = '';
-    let friendScanCache: { at: number; data: any } | null = null;
+    let friendScanCache: { at: number; dateKey: string; data: any } | null = null;
     // 背包读取失败时保留原因，随快照一起下发，前端可以显示“余额未知”的具体理由。
     let lastBalanceError = '';
     // 前端轮询很密，同一个超时错误 5 分钟内只记一条，避免把日志刷爆后反而看不到别的信息。
@@ -184,21 +199,23 @@ function createYishuHuanfuActivityService(deps: any) {
             const matched = !!template && template.price === price;
             const itemId = matched ? template.itemId : null;
             const limit = int64String(entry?.limit || '0');
-            // 兑换后服务端会补 field 5/6，实机均取 1，疑似今日已兑次数，语义待定，
-            // 因此只作为参考值透出，剩余可兑数量仍以 limit 为上限。
-            const exchangedToday = int64String(entry?.field_5 || '0');
+            // 2026-11-28 15:29 抓包实证：field 6 = 累计已兑次数，剩余可兑 = limit − exchanged。
+            const exchanged = int64String(entry?.exchanged || '0');
+            const remaining = limit && BigInt(limit) >= BigInt(exchanged)
+                ? (BigInt(limit) - BigInt(exchanged)).toString()
+                : limit;
             return {
                 index,
                 itemId,
                 name: matched ? template.name : '',
-                // 价格变动说明官方换过档位，名字一律留空，避免展示错商品。
                 nameKnown: matched,
                 price,
                 status: int64Number(entry?.status),
                 limit,
-                exchangedToday,
+                exchanged,
+                remaining,
                 image: itemId ? itemDto({ item_id: itemId, count: '1' }).image : '',
-                exchangeable: true,
+                exchangeable: remaining !== '0',
             };
         });
     }
@@ -308,6 +325,8 @@ function createYishuHuanfuActivityService(deps: any) {
                 shared,
                 // 130.2.3 是分享时间戳，落在今天说明今天触发过分享暴击。
                 sharedToday,
+                // 已分享但标识没落盘时仍可「补分享标识」，不必等到明天。
+                shareKeySaved: Boolean(ownGid() && shareKeyStore.getShareKey(ownGid(), dateKey)),
             },
             actions: {
                 claimSeed: {
@@ -321,8 +340,8 @@ function createYishuHuanfuActivityService(deps: any) {
                     availabilityKnown: balances !== null,
                 },
                 share: {
-                    enabled: active && !shared,
-                    available: active && !shared,
+                    enabled: active && (!shared || !Boolean(ownGid() && shareKeyStore.getShareKey(ownGid(), dateKey))),
+                    available: active && (!shared || !Boolean(ownGid() && shareKeyStore.getShareKey(ownGid(), dateKey))),
                     availabilityKnown: true,
                 },
                 exchange: {
@@ -488,11 +507,29 @@ function createYishuHuanfuActivityService(deps: any) {
      * 好友铺子比价就是靠它逐个扫。
      */
     async function fetchShopQuote(targetGid: string) {
-        const reply = await operateYshf(types.YshfShopQueryRequest, {
-            activity_id: YSHF_ACTIVITY_ID,
-            cmd: YSHF_CMD_SHOP_QUERY,
-            params: { shop_gid: targetGid },
-        });
+        const own = targetGid === ownGid();
+        const params: any = { shop_gid: targetGid };
+        if (!own) {
+            // 11-28 热更后，不带标识查别人会被服务端原样返回自己铺子的行情，
+            // 拿这种假数据比价整张表都是错的；宁可不查也不让假数据进表。
+            const record = shareKeyStore.getShareKey(targetGid, getSystemDateKey());
+            if (!record) {
+                throw businessError('YSHF_SHARE_KEY_MISSING', `铺子 ${targetGid} 没有今天的分享标识，请让对方重新分享或手动补录后再查`);
+            }
+            params.shop = { activity_id: YSHF_ACTIVITY_ID, gid: targetGid, share_key: record.shareKey };
+        }
+        let reply: any;
+        try {
+            reply = await operateYshf(types.YshfShopQueryRequest, {
+                activity_id: YSHF_ACTIVITY_ID,
+                cmd: YSHF_CMD_SHOP_QUERY,
+                params,
+            });
+        } catch (error: any) {
+            const blocked = shopLookupBlockError(error);
+            if (blocked) throw blocked;
+            throw error;
+        }
         const quote = reply?.yshf_shop?.quote;
         const shop = quote?.shop;
         // 官方抓包（2026-11-25 13:51，好友 1006086548 风筝有风）：
@@ -504,7 +541,6 @@ function createYishuHuanfuActivityService(deps: any) {
         const totalPrice = (BigInt(price) + BigInt(bonus)).toString();
         // quota 是“还能再收多少”，额度上限实机恒为 8000，用来算已用量。
         const cap = BigInt(YSHF_SHOP_QUOTA_CAP) > BigInt(quota) ? YSHF_SHOP_QUOTA_CAP : quota;
-        const own = targetGid === ownGid();
         // can_sell = 这个铺子现在收不收薯。三态：true 可收 / false 明确拒收 / null 回包没这个字段。
         // protobufjs 对 bool 取默认值 false，读到的 false 分不清「明确 0」和「没下发」，
         // 所以先用 hasOwnProperty 判断字段是否真的在报文里，否则整排铺子会被误判成关张。
@@ -567,7 +603,10 @@ function createYishuHuanfuActivityService(deps: any) {
             : FRIEND_SCAN_DEFAULT_LIMIT;
         const force = options?.force === true;
         const now = Date.now();
-        if (!force && friendScanCache && now - friendScanCache.at < FRIEND_SCAN_TTL_MS) {
+        const dateKey = getSystemDateKey();
+        // 缓存按天和按账号隔离：跨天或换号后，旧的残缺结果不能再喂给新的一天。
+        if (!force && friendScanCache && friendScanCache.dateKey === dateKey
+            && now - friendScanCache.at < FRIEND_SCAN_TTL_MS) {
             return { ...friendScanCache.data, cached: true };
         }
 
@@ -589,38 +628,60 @@ function createYishuHuanfuActivityService(deps: any) {
         } catch (error: any) {
             friendListError = error?.message || '好友列表获取失败';
         }
+        const friendByGid = new Map<string, any>();
+        for (const friend of friends) {
+            const gid = int64String(friend?.gid);
+            if (gid && gid !== '0') friendByGid.set(gid, friend);
+        }
 
+        // 11-28 热更后候选池 = 自己 + 当天有分享标识的铺子。好友列表只用来补名字头像，
+        // 拿不到标识的好友即使能查到价也卖不进去，不再进池。
         const targets: any[] = [];
         const seen = new Set<string>();
         if (own) {
-            targets.push({ gid: own, own: true, name: '我的铺子', avatar: '', level: '0' });
+            targets.push({ gid: own, own: true, name: '我的铺子', avatar: '', level: '0', hasShareKey: true });
             seen.add(own);
         }
-        for (const friend of friends) {
-            const gid = int64String(friend?.gid);
+        for (const record of shareKeyStore.listShareKeys(dateKey)) {
+            const gid = String(record.gid || '');
             if (!gid || gid === '0' || seen.has(gid)) continue;
             seen.add(gid);
+            const friend = friendByGid.get(gid) || {};
             targets.push({
                 gid,
-                own: gid === own,
-                name: friend?.remark || friend?.name || gid,
-                avatar: friend?.avatar_url || '',
-                level: int64String(friend?.level),
+                own: false,
+                name: friend.remark || friend.name || gid,
+                avatar: friend.avatar_url || '',
+                level: int64String(friend.level),
+                hasShareKey: true,
+                shareKeySource: record.source,
+                shareKey: record.shareKey,
             });
         }
         const slice = targets.slice(0, limit);
 
         const shops: any[] = [];
+        const blockedShops: any[] = [];
         let failed = 0;
         let failureMessage = '';
-        for (let start = 0; start < slice.length; start += FRIEND_SCAN_CONCURRENCY) {
+        let aborted = false;
+        for (let start = 0; start < slice.length && !aborted; start += FRIEND_SCAN_CONCURRENCY) {
             const batch = slice.slice(start, start + FRIEND_SCAN_CONCURRENCY);
             const settled = await Promise.allSettled(batch.map(entry => fetchShopQuote(entry.gid)));
             settled.forEach((result, index) => {
                 const entry = batch[index];
                 if (result.status === 'rejected') {
+                    const error: any = result.reason;
+                    // 1034184 是「本账号被限」，不是链接失效；标识仍然有效，
+                    // 换账号还能用，所以绝不在这里删存档。
+                    if (error?.code === 'YSHF_SHOP_LOOKUP_BLOCKED' || /1034184/.test(`${error?.code || ''} ${error?.message || ''}`)) {
+                        blockedShops.push({ gid: entry.gid, name: entry.name || entry.gid, message: error?.message || '本账号被限' });
+                        if (!failureMessage) failureMessage = error?.message || '本账号被限，换账号再扫';
+                        if (blockedShops.length >= SHOP_LOOKUP_BLOCK_ABORT) aborted = true;
+                        return;
+                    }
                     failed += 1;
-                    if (!failureMessage) failureMessage = result.reason?.message || '铺子行情查询失败';
+                    if (!failureMessage) failureMessage = error?.message || '铺子行情查询失败';
                     return;
                 }
                 shops.push({
@@ -636,6 +697,9 @@ function createYishuHuanfuActivityService(deps: any) {
                     unlimited: result.value.own === true,
                 });
             });
+            if (start + FRIEND_SCAN_CONCURRENCY < slice.length && !aborted) {
+                await new Promise(resolve => setTimeout(resolve, FRIEND_SCAN_BATCH_GAP_MS));
+            }
         }
 
         // 按游戏界面显示的成交价（基础价 + 加成）排序，而不是只比基础价。
@@ -652,16 +716,20 @@ function createYishuHuanfuActivityService(deps: any) {
             ownShop: shops.find(entry => entry.own) || null,
             scanned: slice.length,
             failed,
+            blockedShops,
+            blockedKeyCount: blockedShops.length,
+            aborted,
             friendCount: targets.length - (own ? 1 : 0),
             friendListError,
             message: shops.length === 0
-                ? (friendListError || '没有可查询的好友铺子')
-                : `已扫描 ${shops.length} 个铺子，最高收购价 ${shops[0].totalPrice}`,
+                ? (failureMessage || friendListError || '没有可查询的铺子（请先分享或补录当天的分享标识）')
+                : `已扫描 ${shops.length} 个铺子，最高收购价 ${shops[0].totalPrice}`
+                    + (blockedShops.length ? `；${blockedShops.length} 家本账号被限，标识都还在，换账号再扫` : ''),
             errorMessage: failureMessage,
             cached: false,
             scannedAt: now,
         };
-        friendScanCache = { at: now, data };
+        friendScanCache = { at: now, dateKey, data };
         return data;
     }
 
@@ -729,11 +797,26 @@ function createYishuHuanfuActivityService(deps: any) {
                 }
             }
 
-            const reply = await operateYshf(types.YshfSellRequest, {
-                activity_id: YSHF_ACTIVITY_ID,
-                cmd: YSHF_CMD_SELL,
-                params: { shop_gid: targetGid, count },
-            });
+            const params: any = { shop_gid: targetGid, count };
+            if (targetGid !== own) {
+                const record = shareKeyStore.getShareKey(targetGid, getSystemDateKey());
+                if (!record) {
+                    throw businessError('YSHF_SHARE_KEY_MISSING', `铺子 ${targetGid} 没有今天的分享标识，不能卖薯`);
+                }
+                params.shop = { activity_id: YSHF_ACTIVITY_ID, gid: targetGid, share_key: record.shareKey };
+            }
+            let reply: any;
+            try {
+                reply = await operateYshf(types.YshfSellRequest, {
+                    activity_id: YSHF_ACTIVITY_ID,
+                    cmd: YSHF_CMD_SELL,
+                    params,
+                });
+            } catch (error: any) {
+                const blocked = shopLookupBlockError(error);
+                if (blocked) throw blocked;
+                throw error;
+            }
             const result = reply?.yshf_sell;
             // 成交会改变目标铺子的剩余额度与自己的福气币，比价缓存必须失效。
             friendScanCache = null;
@@ -880,10 +963,12 @@ function createYishuHuanfuActivityService(deps: any) {
                 throw businessError('YSHF_CATALOG_ENTRY_NOT_FOUND', `兑换目录里没有第 ${index} 档商品`);
             }
             const cost = BigInt(goods.price) * BigInt(count);
+            // limit 是上限，exchanged 是累计已兑；剩余可兑 = limit − exchanged。
             const limit = BigInt(goods.limit || '0');
-            // limit 是这一档“剩余可兑”次数，超了服务端会整单拒绝，这里提前拦住。
-            if (limit > 0n && BigInt(count) > limit) {
-                throw businessError('YSHF_EXCEED_LIMIT', `本档剩余可兑换 ${limit} 次，本次选择了 ${count} 次`);
+            const exchanged = BigInt(goods.exchanged || '0');
+            const remaining = limit > exchanged ? limit - exchanged : 0n;
+            if (remaining > 0n && BigInt(count) > remaining) {
+                throw businessError('YSHF_EXCEED_LIMIT', `本档剩余可兑换 ${remaining} 次，本次选择了 ${count} 次`);
             }
             const balance = snapshot.luckCoin.balance;
             if (balance !== null && BigInt(balance) < cost) {
@@ -906,6 +991,12 @@ function createYishuHuanfuActivityService(deps: any) {
                 itemId,
                 // 静态表与回包 item_id 不一致说明官方换过档位，标记出来供前端提示。
                 itemIdMatched: goods.itemId === null || goods.itemId === '',
+                exchanged: result ? int64String(result.exchanged) : exchanged.toString(),
+                remaining: result && goods.limit
+                    ? (BigInt(goods.limit) > BigInt(int64String(result.exchanged))
+                        ? (BigInt(goods.limit) - BigInt(int64String(result.exchanged))).toString()
+                        : '0')
+                    : goods.remaining,
                 price: result ? int64String(result.price) : goods.price,
                 cost: cost.toString(),
                 balance: nextBalance,
@@ -923,7 +1014,10 @@ function createYishuHuanfuActivityService(deps: any) {
             if (!snapshot.active) {
                 throw businessError('YSHF_INACTIVE', '以薯换福活动未在活动期内');
             }
-            if (snapshot.daily.shared) {
+            // 已分享但标识没落盘时允许再点一次「补分享标识」：当天再分享仍成功，
+            // 只是没有暴击加成和种子奖励；标识固定不变，补一次就够。
+            const shareKeySaved = Boolean(ownGid() && shareKeyStore.getShareKey(ownGid(), getSystemDateKey()));
+            if (snapshot.daily.shared && shareKeySaved) {
                 throw businessError('YSHF_SHARE_ALREADY_DONE', '今日已经分享过铺子，暴击涨价每日只触发一次');
             }
 
@@ -968,14 +1062,35 @@ function createYishuHuanfuActivityService(deps: any) {
             const share = reply?.yshf_share;
             const grant = share?.grant;
             const count = grant ? int64String(grant.count) : YSHF_SHARE_SEED_FALLBACK;
+            // cmd 98 回包 5 号位 shop_ref.share_key 才是要回传的 UUID；
+            // 2 号位是 32 位十六进制邀请码，不是同一个值。
+            const shareKey = String(share?.shop?.shop_ref?.share_key || '').trim();
+            const gid = ownGid();
+            const dateKey = getSystemDateKey();
+            if (gid && shareKey) {
+                try {
+                    shareKeyStore.saveShareKey(gid, shareKey, dateKey, 'share');
+                } catch (error: any) {
+                    // 手填不能覆盖服务端权威值，这里本来就是服务端值，不该走到该分支。
+                    try {
+                        require('../../utils/utils').logWarn('以薯换福标识落盘失败', { error: error?.message || String(error) });
+                    } catch {
+                        // 日志失败不影响主流程
+                    }
+                }
+            }
+            friendScanCache = null;
             return {
                 count,
                 seedReward: grant ? itemDto({ item_id: int64String(grant.item_id), count }) : null,
                 price: share ? int64String(share.price) : snapshot.shop.price,
-                shareKey: share?.shop?.share_key || '',
+                shareKey,
                 shareReported,
                 shareReportError,
-                message: count === '0' ? '铺子分享成功' : `铺子分享成功，额外获得 ${count} 个红薯种子`,
+                rewardless: snapshot.daily.shared && !shareKeySaved,
+                message: snapshot.daily.shared
+                    ? `已补录今日分享标识${shareKey ? `（${shareKey}）` : ''}，本次没有暴击加成和种子奖励`
+                    : (count === '0' ? '铺子分享成功' : `铺子分享成功，额外获得 ${count} 个红薯种子`),
                 snapshot: options.withSnapshot === false ? null : await getActivityCenterSnapshot(),
             };
         });
@@ -987,6 +1102,34 @@ function createYishuHuanfuActivityService(deps: any) {
         void refreshBalances();
     }, 1200);
     if (typeof warmupTimer?.unref === 'function') warmupTimer.unref();
+
+    /** 手动补录/覆盖某家铺子当天的分享标识（服务端权威值不允许被手填覆盖）。 */
+    async function importYishuHuanfuShareKey(gidInput: unknown, keyInput: unknown) {
+        const gid = positiveDecimal(gidInput, 'INVALID_YSHF_SHOP_GID', 'gid');
+        const dateKey = getSystemDateKey();
+        const record = shareKeyStore.saveShareKey(gid, keyInput, dateKey, 'manual');
+        if (!record) throw businessError('YSHF_SHARE_KEY_INVALID', '分享标识为空或格式不合法');
+        friendScanCache = null;
+        return {
+            gid,
+            shareKey: record.shareKey,
+            source: record.source,
+            dateKey,
+            message: `已补录铺子 ${gid} 当天的分享标识`,
+        };
+    }
+
+    /** 移出比价：只删本地标识存档，面板账号下次分享还会重新落盘。 */
+    async function forgetYishuHuanfuShareKey(gidInput: unknown) {
+        const gid = positiveDecimal(gidInput, 'INVALID_YSHF_SHOP_GID', 'gid');
+        const removed = shareKeyStore.removeShareKey(gid);
+        friendScanCache = null;
+        return { gid, removed, message: removed ? `已把铺子 ${gid} 移出比价列表` : `铺子 ${gid} 本来就不在比价列表里` };
+    }
+
+    function listYishuHuanfuShareKeys() {
+        return { keys: shareKeyStore.listShareKeys(getSystemDateKey()), dateKey: getSystemDateKey() };
+    }
 
     return {
         getCurrentYishuHuanfuActivity,
@@ -1000,6 +1143,9 @@ function createYishuHuanfuActivityService(deps: any) {
         claimYishuHuanfuCommission,
         exchangeYishuHuanfuGoods,
         shareYishuHuanfuShop,
+        importYishuHuanfuShareKey,
+        forgetYishuHuanfuShareKey,
+        listYishuHuanfuShareKeys,
     };
 }
 

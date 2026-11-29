@@ -260,6 +260,9 @@ function createDataProvider(options: DataProviderOptions) {
         sellYishuHuanfuSweetPotato: (accountRef: string, friendGid: unknown, count: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'sellYishuHuanfuSweetPotato', friendGid, count),
         refreshYishuHuanfuQuote: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'refreshYishuHuanfuQuote'),
         shareYishuHuanfuShop: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'shareYishuHuanfuShop'),
+        importYishuHuanfuShareKey: (accountRef: string, gid: unknown, shareKey: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'importYishuHuanfuShareKey', gid, shareKey),
+        forgetYishuHuanfuShareKey: (accountRef: string, gid: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'forgetYishuHuanfuShareKey', gid),
+        listYishuHuanfuShareKeys: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'listYishuHuanfuShareKeys'),
         getPropsShop: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getPropsShop'),
         purchaseProps: (accountRef: string, goodsId: unknown, count: unknown, expectedOffer: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'purchaseProps', goodsId, count, expectedOffer)

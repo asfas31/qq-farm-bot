@@ -1,736 +1,143 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import api, { getApiErrorMessage } from '@/api'
+import { onBeforeUnmount, onMounted } from 'vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
-import { useToastStore } from '@/stores/toast'
+import { useAdminOverview } from '@/composables/admin/useAdminOverview'
+import { useCardKeys } from '@/composables/admin/useCardKeys'
+import type { AdminDomain } from '@/composables/admin/useCardKeys'
+import { useCardKeyDetail } from '@/composables/admin/useCardKeyDetail'
+import { useFreeClaimAdmin } from '@/composables/admin/useFreeClaimAdmin'
+import { useUserAdmin } from '@/composables/admin/useUserAdmin'
+import { CARD_KEY_STATUS_TEXT } from '@/types/admin'
+import { daysLeft, formatTime } from '@/utils/admin-format'
 
-interface CardKeyItem {
-  id: string
-  code: string
-  days: number
-  maxUses: number
-  uses: number
-  remaining: number
-  note: string
-  status: 'active' | 'used' | 'disabled' | 'expired'
-  createdAt: number
-  expiresAt: number
-  usedBy: { userId: string, username: string, at: number }[]
+const { overview, loadOverview } = useAdminOverview()
+
+/**
+ * 域级刷新编排：行操作只失效相关域，手动刷新才拉全部。
+ * 原实现里启停一个用户会重拉卡密列表和免费领取配置，与操作无关。
+ */
+async function refreshDomains(domains: AdminDomain[]): Promise<void> {
+  const jobs: Promise<void>[] = []
+  if (domains.includes('overview'))
+    jobs.push(loadOverview(true))
+  if (domains.includes('keys'))
+    jobs.push(cardKeys.loadKeys(true))
+  if (domains.includes('users'))
+    jobs.push(userAdmin.loadUsers(true))
+  if (domains.includes('freeClaim'))
+    jobs.push(freeClaimAdmin.loadFreeClaim(true))
+  await Promise.all(jobs)
 }
 
-interface UserItem {
-  id: string
-  username: string
-  role: 'user'
-  createdAt: number
-  expiresAt: number
-  enabled: boolean
-  accountCount: number
-  cardKeyId?: string
-  note?: string
-  lastLoginAt?: number
-}
-
-const toast = useToastStore()
-
-const overview = ref({ cardkeys: { total: 0, active: 0, used: 0, disabled: 0, expired: 0, registers: 0 }, users: { total: 0, active: 0, expired: 0, disabled: 0 }, freeClaim: { total: 0, today: 0, lastClaimAt: 0, poolAvailable: 0 } })
-const keys = ref<CardKeyItem[]>([])
-const users = ref<UserItem[]>([])
-const loadingKeys = ref(false)
-const loadingUsers = ref(false)
-
-const genDays = ref(30)
-const genCount = ref(5)
-const genMaxUses = ref(1)
-const genNote = ref('')
-const generating = ref(false)
-const generated = ref<CardKeyItem[]>([])
-
-const keyword = ref('')
-const statusFilter = ref('')
-const listExpanded = ref(false)
-const copiedAll = ref(false)
-
-const newUsername = ref('')
-const newPassword = ref('')
-const newDays = ref(30)
-const creatingUser = ref(false)
-const revealedPassword = ref('')
-
-const freeClaim = ref({ enabled: true, days: 1, maxUses: 1, cooldownHours: 24, dailyLimit: 50, powDifficulty: 3, note: '免费领取', updatedAt: 0 })
-const freeClaimSaving = ref(false)
-const claimRecords = ref<{ ip: string, at: number, code: string, days: number, identity?: string }[]>([])
-const showClaimRecords = ref(false)
-
-const statusText: Record<string, string> = {
-  active: '可用',
-  used: '已用完',
-  disabled: '已禁用',
-  expired: '已过期',
-}
-
-const filteredKeys = computed(() => {
-  const kw = keyword.value.trim().toLowerCase()
-  return keys.value.filter((key) => {
-    if (statusFilter.value && key.status !== statusFilter.value)
-      return false
-    if (!kw)
-      return true
-    return key.code.toLowerCase().includes(kw)
-      || String(key.note || '').toLowerCase().includes(kw)
-      || key.usedBy.some(item => item.username.toLowerCase().includes(kw))
-  })
+const cardKeys = useCardKeys(refreshDomains)
+const detail = useCardKeyDetail(cardKeys.keys, cardKeys.filteredKeys, {
+  toggleKey: cardKeys.toggleKey,
+  removeKey: cardKeys.removeKey,
+  saveNote: cardKeys.saveNote,
 })
+const userAdmin = useUserAdmin(refreshDomains)
+const freeClaimAdmin = useFreeClaimAdmin(refreshDomains)
 
-/* ---------------- 批量选择 ---------------- */
-const selectedIds = ref<Set<string>>(new Set())
-const bulkBusy = ref(false)
-const bulkNote = ref('')
+// 模板沿用原变量名，保持 UI 与交互不变。
+const statusText = CARD_KEY_STATUS_TEXT
+const {
+  loadingKeys,
+  keyword,
+  statusFilter,
+  listExpanded,
+  filteredKeys,
+  genDays,
+  genCount,
+  genMaxUses,
+  genNote,
+  generatingKeys,
+  generated,
+  copiedAll,
+  bulkStatusBusy,
+  bulkNoteBusy,
+  bulkDeleteBusy,
+  selectedIds,
+  bulkNote,
+  selectedStats,
+  allFilteredSelected,
+  someFilteredSelected,
+  isSelected,
+  toggleSelect,
+  toggleSelectAllFiltered,
+  invertSelection,
+  clearSelection,
+  loadKeys,
+  generateKeys,
+  copyGenerated,
+  copySelected,
+  copyKeyCode,
+  exportSelected,
+  toggleKey,
+  removeKey,
+  batchAction,
+  applyBulkNote,
+} = cardKeys
 
-const selectedKeys = computed(() => keys.value.filter(key => selectedIds.value.has(key.id)))
+const {
+  detailNote,
+  detailBusy,
+  detailKey,
+  detailOpen,
+  detailUsagePercent,
+  openDetail,
+  stepDetail,
+  closeDetail,
+  onNoteInput,
+  copyDetailCode,
+  copyDetailUsers,
+  saveDetailNote,
+  toggleDetailStatus,
+  removeDetailKey,
+  handleDetailKeydown,
+} = detail
 
-const selectedStats = computed(() => {
-  let active = 0
-  let disabled = 0
-  let dead = 0
-  let daysTotal = 0
-  for (const key of selectedKeys.value) {
-    if (key.status === 'active')
-      active++
-    else if (key.status === 'disabled')
-      disabled++
-    else
-      dead++
-    daysTotal += Number(key.days) || 0
-  }
-  return { active, disabled, dead, daysTotal }
-})
+const {
+  users,
+  loadingUsers,
+  userKeyword,
+  userEnabledFilter,
+  userSort,
+  filteredUsers,
+  newUsername,
+  newPassword,
+  newDays,
+  creatingUser,
+  revealedPassword,
+  loadUsers,
+  createUser,
+  extendUser,
+  toggleUser,
+  resetPassword,
+  removeUser,
+} = userAdmin
 
-const allFilteredSelected = computed(() =>
-  filteredKeys.value.length > 0 && filteredKeys.value.every(key => selectedIds.value.has(key.id)),
-)
-const someFilteredSelected = computed(() =>
-  !allFilteredSelected.value && filteredKeys.value.some(key => selectedIds.value.has(key.id)),
-)
+const {
+  freeClaim,
+  freeClaimSaving,
+  generatingPool,
+  claimRecords,
+  showClaimRecords,
+  poolCount,
+  loadFreeClaim,
+  saveFreeClaim,
+  generateFreePool,
+  toggleClaimRecords,
+} = freeClaimAdmin
 
-function isSelected(id: string) {
-  return selectedIds.value.has(id)
-}
-
-function syncSelection(next: Set<string>) {
-  selectedIds.value = next
-}
-
-function toggleSelect(key: CardKeyItem) {
-  const next = new Set(selectedIds.value)
-  if (next.has(key.id))
-    next.delete(key.id)
-  else
-    next.add(key.id)
-  syncSelection(next)
-}
-
-function toggleSelectAllFiltered() {
-  const next = new Set(selectedIds.value)
-  if (allFilteredSelected.value) {
-    for (const key of filteredKeys.value) next.delete(key.id)
-  }
-  else {
-    for (const key of filteredKeys.value) next.add(key.id)
-  }
-  syncSelection(next)
-}
-
-function invertSelection() {
-  const next = new Set(selectedIds.value)
-  for (const key of filteredKeys.value) {
-    if (next.has(key.id))
-      next.delete(key.id)
-    else
-      next.add(key.id)
-  }
-  syncSelection(next)
-}
-
-function clearSelection() {
-  syncSelection(new Set())
-}
-
-function pruneSelection(available: CardKeyItem[]) {
-  const exist = new Set(available.map(key => key.id))
-  const next = new Set([...selectedIds.value].filter(id => exist.has(id)))
-  if (next.size !== selectedIds.value.size)
-    syncSelection(next)
-}
-
-function downloadText(filename: string, text: string, mime = 'text/plain;charset=utf-8') {
-  const blob = new Blob([`\uFEFF${text}`], { type: mime })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = filename
-  document.body.appendChild(link)
-  link.click()
-  document.body.removeChild(link)
-  setTimeout(() => URL.revokeObjectURL(url), 2000)
-}
-
-function csvCell(value: unknown) {
-  return `"${String(value == null ? '' : value).replace(/"/g, '""')}"`
-}
-
-async function copySelected() {
-  if (!selectedKeys.value.length)
-    return
-  const ok = await copyText(selectedKeys.value.map(key => key.code).join('\n'))
-  if (ok)
-    toast.success(`已复制 ${selectedKeys.value.length} 张卡密`)
-  else
-    toast.error('复制失败，请手动选择')
-}
-
-function exportSelected() {
-  const list = selectedKeys.value
-  if (!list.length)
-    return
-  const header = ['卡密', '天数', '可用次数', '已用次数', '状态', '备注', '兑换用户', '创建时间']
-  const rows = list.map((key) => {
-    const status = key.status === 'expired' ? '已过期' : (statusText[key.status] || key.status)
-    return [
-      key.code,
-      `${key.days}`,
-      `${key.maxUses}`,
-      `${key.uses}`,
-      status,
-      key.note || '',
-      key.usedBy.map(item => item.username).join('、'),
-      formatTime(key.createdAt),
-    ]
-  })
-  const csv = [header, ...rows].map(row => row.map(csvCell).join(',')).join('\r\n')
-  const stamp = new Date()
-  const pad = (n: number) => String(n).padStart(2, '0')
-  const name = `cardkeys-${stamp.getFullYear()}${pad(stamp.getMonth() + 1)}${pad(stamp.getDate())}-${pad(stamp.getHours())}${pad(stamp.getMinutes())}.csv`
-  downloadText(name, csv, 'text/csv;charset=utf-8')
-  toast.success(`已导出 ${list.length} 张卡密`)
-}
-
-async function batchAction(action: 'enable' | 'disable' | 'delete') {
-  const ids = [...selectedIds.value]
-  if (!ids.length)
-    return
-  if (action === 'delete') {
-    const usedCount = selectedKeys.value.filter(key => key.uses > 0).length
-    const tip = usedCount
-      ? `删除选中的 ${ids.length} 张卡密？其中 ${usedCount} 张已有兑换记录，删除后无法再查对账。`
-      : `删除选中的 ${ids.length} 张卡密？此操作不可撤销。`
-    if (!window.confirm(tip))
-      return
-  }
-  bulkBusy.value = true
-  try {
-    const res = await api.post('/api/admin/cardkeys/batch', { action, ids })
-    if (res.data.ok) {
-      const data = res.data.data || {}
-      const parts: string[] = []
-      if (action === 'delete')
-        parts.push(`已删除 ${data.affected || 0} 张`)
-      else
-        parts.push(`${action === 'enable' ? '已启用' : '已禁用'} ${data.affected || 0} 张`)
-      if (data.unchanged)
-        parts.push(`${data.unchanged} 张状态未变`)
-      if (Array.isArray(data.skipped) && data.skipped.length)
-        parts.push(`${data.skipped.length} 张跳过（已用完或已过期）`)
-      if (Array.isArray(data.missing) && data.missing.length)
-        parts.push(`${data.missing.length} 张不存在`)
-      toast.success(parts.join('，'))
-      clearSelection()
-      await refreshAll()
-    }
-    else {
-      toast.error(res.data.error || '批量操作失败')
-    }
-  }
-  catch (e: any) {
-    toast.error(getApiErrorMessage(e, '批量操作失败'))
-  }
-  finally {
-    bulkBusy.value = false
-  }
-}
-
-async function applyBulkNote() {
-  const ids = [...selectedIds.value]
-  if (!ids.length)
-    return
-  if (!window.confirm(`把 ${ids.length} 张卡密的备注统一改为「${bulkNote.value || '空'}」？`))
-    return
-  bulkBusy.value = true
-  try {
-    const res = await api.post('/api/admin/cardkeys/batch', { action: 'note', ids, note: bulkNote.value })
-    if (res.data.ok) {
-      toast.success(`已更新 ${res.data.data?.affected || 0} 张卡密的备注`)
-      await loadKeys()
-    }
-    else {
-      toast.error(res.data.error || '修改备注失败')
-    }
-  }
-  catch (e: any) {
-    toast.error(getApiErrorMessage(e, '修改备注失败'))
-  }
-  finally {
-    bulkBusy.value = false
-  }
-}
-
-function formatTime(value: number) {
-  if (!value)
-    return '永久'
-  const date = new Date(value)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
-}
-
-function daysLeft(value: number) {
-  if (!value)
-    return '永久'
-  const diff = value - Date.now()
-  if (diff <= 0)
-    return '已到期'
-  return `${Math.ceil(diff / 86400000)} 天`
-}
-
-async function copyText(text: string) {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  }
-  catch {
-    const area = document.createElement('textarea')
-    area.value = text
-    document.body.appendChild(area)
-    area.select()
-    const ok = document.execCommand('copy')
-    document.body.removeChild(area)
-    return ok
-  }
-}
-
-async function loadOverview() {
-  try {
-    const res = await api.get('/api/admin/overview')
-    if (res.data.ok)
-      overview.value = res.data.data
-  }
-  catch {}
-}
-
-async function loadKeys() {
-  loadingKeys.value = true
-  try {
-    const res = await api.get('/api/admin/cardkeys')
-    if (res.data.ok) {
-      keys.value = res.data.data
-      pruneSelection(keys.value)
-    }
-  }
-  catch (e: any) {
-    toast.error(getApiErrorMessage(e, '加载卡密失败'))
-  }
-  finally {
-    loadingKeys.value = false
-  }
-}
-
-async function loadUsers() {
-  loadingUsers.value = true
-  try {
-    const res = await api.get('/api/admin/users')
-    if (res.data.ok)
-      users.value = res.data.data
-  }
-  catch (e: any) {
-    toast.error(getApiErrorMessage(e, '加载用户失败'))
-  }
-  finally {
-    loadingUsers.value = false
-  }
-}
-
-async function refreshAll() {
-  await Promise.all([loadOverview(), loadKeys(), loadUsers(), loadFreeClaim()])
-}
-
-async function loadFreeClaim() {
-  try {
-    const res = await api.get('/api/admin/free-claim/config')
-    if (res.data.ok)
-      freeClaim.value = { ...freeClaim.value, ...res.data.data }
-  }
-  catch (e: any) {
-    toast.error(getApiErrorMessage(e, '加载免费领取配置失败'))
-  }
-}
-
-async function saveFreeClaim() {
-  freeClaimSaving.value = true
-  try {
-    const res = await api.post('/api/admin/free-claim/config', {
-      enabled: freeClaim.value.enabled,
-      days: Number(freeClaim.value.days) || 1,
-      maxUses: Number(freeClaim.value.maxUses) || 1,
-      cooldownHours: Number(freeClaim.value.cooldownHours) || 0,
-      dailyLimit: Number(freeClaim.value.dailyLimit) || 0,
-      powDifficulty: Number(freeClaim.value.powDifficulty) || 0,
-      note: freeClaim.value.note,
-    })
-    if (res.data.ok) {
-      freeClaim.value = { ...freeClaim.value, ...res.data.data }
-      toast.success(freeClaim.value.enabled ? '免费领取已开启' : '免费领取已关闭')
-      await loadOverview()
-    }
-    else {
-      toast.error(res.data.error || '保存失败')
-    }
-  }
-  catch (e: any) {
-    toast.error(getApiErrorMessage(e, '保存失败'))
-  }
-  finally {
-    freeClaimSaving.value = false
-  }
-}
-
-async function generateFreePool() {
-  generating.value = true
-  try {
-    const res = await api.post('/api/admin/cardkeys', {
-      count: 20,
-      days: Number(freeClaim.value.days) || 1,
-      maxUses: Number(freeClaim.value.maxUses) || 1,
-      note: freeClaim.value.note || '免费领取',
-    })
-    if (res.data.ok) {
-      toast.success(`已补充 ${res.data.data.length} 张免费卡池卡密`)
-      await refreshAll()
-    }
-    else {
-      toast.error(res.data.error || '补充失败')
-    }
-  }
-  catch (e: any) {
-    toast.error(getApiErrorMessage(e, '补充失败'))
-  }
-  finally {
-    generating.value = false
-  }
-}
-
-async function toggleClaimRecords() {
-  if (showClaimRecords.value) {
-    showClaimRecords.value = false
-    return
-  }
-  try {
-    const res = await api.get('/api/admin/free-claim/claims?limit=50')
-    if (res.data.ok)
-      claimRecords.value = res.data.data
-    showClaimRecords.value = true
-  }
-  catch (e: any) {
-    toast.error(getApiErrorMessage(e, '加载领取记录失败'))
-  }
-}
-
-async function generateKeys() {
-  generating.value = true
-  try {
-    const res = await api.post('/api/admin/cardkeys', {
-      count: Number(genCount.value) || 1,
-      days: Number(genDays.value) || 30,
-      maxUses: Number(genMaxUses.value) || 1,
-      note: genNote.value,
-    })
-    if (res.data.ok) {
-      generated.value = res.data.data
-      toast.success(`已生成 ${generated.value.length} 张卡密`)
-      await refreshAll()
-    }
-    else {
-      toast.error(res.data.error || '生成失败')
-    }
-  }
-  catch (e: any) {
-    toast.error(getApiErrorMessage(e, '生成失败'))
-  }
-  finally {
-    generating.value = false
-  }
-}
-
-async function copyGenerated() {
-  const text = generated.value.map(key => `${key.code}  ${key.days}天`)
-  const ok = await copyText(text.join('\n'))
-  if (ok) {
-    copiedAll.value = true
-    toast.success('已复制全部卡密')
-    setTimeout(() => { copiedAll.value = false }, 1500)
-  }
-}
-
-/* ---------------- 卡密详情抽屉 ---------------- */
-const detailId = ref('')
-const detailNote = ref('')
-const detailBusy = ref(false)
-
-const detailKey = computed(() => keys.value.find(key => key.id === detailId.value) || null)
-const detailOpen = computed(() => Boolean(detailKey.value))
-const detailUsagePercent = computed(() => {
-  const key = detailKey.value
-  if (!key || !key.maxUses)
-    return 0
-  return Math.min(100, Math.round((key.uses / key.maxUses) * 100))
-})
-
-function openDetail(key: CardKeyItem) {
-  detailId.value = key.id
-  detailNote.value = key.note || ''
-}
-
-const detailIndex = computed(() => filteredKeys.value.findIndex(key => key.id === detailId.value))
-
-// 在当前筛选结果里前后翻页，方便连续核对同批卡密。
-function stepDetail(delta: number) {
-  const list = filteredKeys.value
-  if (list.length < 2 || detailIndex.value < 0)
-    return
-  const next = list[(detailIndex.value + delta + list.length) % list.length]
-  if (next)
-    openDetail(next)
-}
-
-function closeDetail() {
-  detailId.value = ''
-  detailNote.value = ''
-}
-
-function toggleDetailStatus() {
-  const key = detailKey.value
-  if (key)
-    void toggleKey(key)
-}
-
-function removeDetailKey() {
-  const key = detailKey.value
-  if (key)
-    void removeKey(key)
-}
-
-async function copyDetailCode() {
-  const key = detailKey.value
-  if (!key)
-    return
-  const ok = await copyText(key.code)
-  if (ok)
-    toast.success('已复制卡密')
-  else
-    toast.error('复制失败，请手动选择')
-}
-
-async function copyDetailUsers() {
-  const key = detailKey.value
-  if (!key || !key.usedBy.length)
-    return
-  const ok = await copyText(key.usedBy.map(item => item.username).join('\n'))
-  if (ok)
-    toast.success(`已复制 ${key.usedBy.length} 个兑换用户`)
-  else
-    toast.error('复制失败，请手动选择')
-}
-
-async function saveDetailNote() {
-  const key = detailKey.value
-  if (!key)
-    return
-  detailBusy.value = true
-  try {
-    const res = await api.post('/api/admin/cardkeys/batch', { action: 'note', ids: [key.id], note: detailNote.value })
-    if (res.data.ok) {
-      toast.success('备注已保存')
-      await loadKeys()
-    }
-    else {
-      toast.error(res.data.error || '保存备注失败')
-    }
-  }
-  catch (e: any) {
-    toast.error(getApiErrorMessage(e, '保存备注失败'))
-  }
-  finally {
-    detailBusy.value = false
-  }
-}
-
-// 抽屉打开时锁定背景滚动，并支持 Esc 关闭。
-watch(detailOpen, (open) => {
-  if (typeof document === 'undefined')
-    return
-  document.body.style.overflow = open ? 'hidden' : ''
-})
-
-// 卡密被删除或刷新后不存在时，自动收起抽屉，避免展示空数据。
-watch(detailKey, (key) => {
-  if (!key && detailId.value)
-    detailId.value = ''
-})
-
-function handleDetailKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && detailId.value && !detailBusy.value)
-    closeDetail()
-}
-
-async function toggleKey(key: CardKeyItem) {
-  const next = key.status === 'disabled' ? 'active' : 'disabled'
-  try {
-    const res = await api.post(`/api/admin/cardkeys/${key.id}/status`, { status: next })
-    if (res.data.ok) {
-      await loadKeys()
-      await loadOverview()
-    }
-    else {
-      toast.error(res.data.error || '操作失败')
-    }
-  }
-  catch (e: any) {
-    toast.error(getApiErrorMessage(e, '操作失败'))
-  }
-}
-
-async function removeKey(key: CardKeyItem) {
-  if (!window.confirm(`删除卡密 ${key.code}？此操作不可撤销。`))
-    return
-  try {
-    const res = await api.delete(`/api/admin/cardkeys/${key.id}`)
-    if (res.data.ok) {
-      if (detailId.value === key.id)
-        closeDetail()
-      toast.success('已删除')
-      await refreshAll()
-    }
-    else {
-      toast.error(res.data.error || '删除失败')
-    }
-  }
-  catch (e: any) {
-    toast.error(getApiErrorMessage(e, '删除失败'))
-  }
-}
-
-async function extendUser(user: UserItem, days: number) {
-  try {
-    const res = await api.post(`/api/admin/users/${user.id}/extend`, { days })
-    if (res.data.ok) {
-      toast.success(`${user.username} 已续期 ${days} 天`)
-      await refreshAll()
-    }
-    else {
-      toast.error(res.data.error || '续期失败')
-    }
-  }
-  catch (e: any) {
-    toast.error(getApiErrorMessage(e, '续期失败'))
-  }
-}
-
-async function toggleUser(user: UserItem) {
-  try {
-    const res = await api.post(`/api/admin/users/${user.id}/status`, { enabled: !user.enabled })
-    if (res.data.ok) {
-      toast.success(user.enabled ? '已禁用' : '已启用')
-      await refreshAll()
-    }
-    else {
-      toast.error(res.data.error || '操作失败')
-    }
-  }
-  catch (e: any) {
-    toast.error(getApiErrorMessage(e, '操作失败'))
-  }
-}
-
-async function resetPassword(user: UserItem) {
-  if (!window.confirm(`重置 ${user.username} 的密码？旧密码将立即失效。`))
-    return
-  try {
-    const res = await api.post(`/api/admin/users/${user.id}/reset-password`, {})
-    if (res.data.ok) {
-      revealedPassword.value = `${user.username} 的新密码：${res.data.data.password}`
-      await copyText(res.data.data.password)
-      toast.success('已重置并复制新密码')
-      await refreshAll()
-    }
-    else {
-      toast.error(res.data.error || '重置失败')
-    }
-  }
-  catch (e: any) {
-    toast.error(getApiErrorMessage(e, '重置失败'))
-  }
-}
-
-async function removeUser(user: UserItem) {
-  if (!window.confirm(`删除用户 ${user.username}？其名下 ${user.accountCount} 个账号会保留，但不再归属该用户。`))
-    return
-  try {
-    const res = await api.delete(`/api/admin/users/${user.id}`)
-    if (res.data.ok) {
-      toast.success('已删除用户')
-      await refreshAll()
-    }
-    else {
-      toast.error(res.data.error || '删除失败')
-    }
-  }
-  catch (e: any) {
-    toast.error(getApiErrorMessage(e, '删除失败'))
-  }
-}
-
-async function createUser() {
-  if (!newUsername.value.trim()) {
-    toast.error('请输入用户名')
-    return
-  }
-  if (newPassword.value.length < 6) {
-    toast.error('密码至少 6 位，且包含字母和数字')
-    return
-  }
-  creatingUser.value = true
-  try {
-    const res = await api.post('/api/admin/users', {
-      username: newUsername.value.trim(),
-      password: newPassword.value,
-      days: Number(newDays.value) || 30,
-    })
-    if (res.data.ok) {
-      toast.success('用户已创建')
-      newUsername.value = ''
-      newPassword.value = ''
-      await refreshAll()
-    }
-    else {
-      toast.error(res.data.error || '创建失败')
-    }
-  }
-  catch (e: any) {
-    toast.error(getApiErrorMessage(e, '创建失败'))
-  }
-  finally {
-    creatingUser.value = false
-  }
+async function refreshAll(): Promise<void> {
+  await Promise.all([
+    loadOverview(),
+    loadKeys(),
+    loadUsers(),
+    loadFreeClaim(),
+  ])
 }
 
 onMounted(() => {
@@ -740,7 +147,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleDetailKeydown)
-  if (typeof document !== 'undefined')
+  if (typeof document !== 'undefined' && !detailOpen.value)
     document.body.style.overflow = ''
 })
 </script>
@@ -815,7 +222,7 @@ onBeforeUnmount(() => {
           <BaseInput v-model="genNote" type="text" placeholder="例如：QQ群 9 月批次" />
         </label>
         <div class="field field-action">
-          <BaseButton variant="primary" :loading="generating" @click="generateKeys">
+          <BaseButton variant="primary" :loading="generatingKeys" @click="generateKeys">
             生成
           </BaseButton>
         </div>
@@ -846,8 +253,9 @@ onBeforeUnmount(() => {
           免费领卡密
         </h2>
         <div class="panel-tools">
-          <BaseButton variant="primary" size="sm" :loading="generating" @click="generateFreePool">
-            补充 20 张免费卡池
+          <BaseInput v-model.number="poolCount" type="number" min="1" max="200" class="pool-count" />
+          <BaseButton variant="primary" size="sm" :loading="generatingPool" @click="generateFreePool">
+            补充免费卡池
           </BaseButton>
           <BaseButton variant="outline" size="sm" @click="toggleClaimRecords">
             {{ showClaimRecords ? '收起记录' : '领取记录' }}
@@ -975,15 +383,15 @@ onBeforeUnmount(() => {
             </span>
           </div>
           <div class="bulk-actions">
-            <button class="bulk-btn" type="button" :disabled="bulkBusy" @click="batchAction('enable')">
+            <button class="bulk-btn" type="button" :disabled="bulkStatusBusy || bulkDeleteBusy" @click="batchAction('enable')">
               批量启用
             </button>
-            <button class="bulk-btn" type="button" :disabled="bulkBusy" @click="batchAction('disable')">
+            <button class="bulk-btn" type="button" :disabled="bulkStatusBusy || bulkDeleteBusy" @click="batchAction('disable')">
               批量禁用
             </button>
             <span class="bulk-note-group">
               <input v-model="bulkNote" class="bulk-note-input" type="text" maxlength="120" placeholder="统一备注，留空则清空">
-              <button class="bulk-btn" type="button" :disabled="bulkBusy" @click="applyBulkNote">应用备注</button>
+              <button class="bulk-btn" type="button" :disabled="bulkNoteBusy" @click="applyBulkNote">应用备注</button>
             </span>
             <button class="bulk-btn" type="button" @click="copySelected">
               复制卡密
@@ -994,7 +402,7 @@ onBeforeUnmount(() => {
             <button class="bulk-btn" type="button" @click="invertSelection">
               反选
             </button>
-            <button class="bulk-btn danger" type="button" :disabled="bulkBusy" @click="batchAction('delete')">
+            <button class="bulk-btn danger" type="button" :disabled="bulkDeleteBusy" @click="batchAction('delete')">
               批量删除
             </button>
             <button class="bulk-btn ghost" type="button" @click="clearSelection">
@@ -1044,7 +452,7 @@ onBeforeUnmount(() => {
                   </button>
                 </td>
                 <td>
-                  <button class="code-cell" type="button" title="点击复制" @click="copyText(key.code).then(ok => ok && toast.success('已复制'))">
+                  <button class="code-cell" type="button" title="点击复制" @click="copyKeyCode(key)">
                     {{ key.code }}
                     <span class="i-carbon-copy" />
                   </button>
@@ -1093,6 +501,20 @@ onBeforeUnmount(() => {
         </h2>
       </div>
 
+      <div class="user-filters">
+        <BaseInput v-model="userKeyword" type="text" placeholder="搜索用户名或备注" class="create-input" />
+        <select v-model="userEnabledFilter" class="filter-select">
+          <option value="">全部状态</option>
+          <option value="enabled">正常</option>
+          <option value="disabled">已禁用</option>
+        </select>
+        <select v-model="userSort" class="filter-select">
+          <option value="createdAt">按创建时间</option>
+          <option value="expiresAt">按到期时间</option>
+          <option value="username">按用户名</option>
+        </select>
+      </div>
+
       <div class="create-user">
         <BaseInput v-model="newUsername" type="text" placeholder="用户名" class="create-input" />
         <BaseInput v-model="newPassword" type="password" placeholder="初始密码（字母+数字，≥6位）" class="create-input" />
@@ -1119,7 +541,7 @@ onBeforeUnmount(() => {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="user in users" :key="user.id">
+            <tr v-for="user in filteredUsers" :key="user.id">
               <td class="strong-cell">
                 {{ user.username }}
               </td>
@@ -1239,6 +661,7 @@ onBeforeUnmount(() => {
                 </h3>
                 <textarea
                   v-model="detailNote"
+                  @input="onNoteInput"
                   class="ck-note"
                   rows="3"
                   maxlength="120"

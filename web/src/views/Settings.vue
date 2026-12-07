@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { AutomationSettingsFormModel } from '@/components/settings/AutomationSettingsForm.vue'
 import type { ReleasesSummary, RollbackReleaseItem } from '@/components/settings/ReleaseRollbackPanel.vue'
 import type { DailyReportConfig, PushChannelChange, PushTargetConfig, RealtimePushConfig } from '@/stores/setting'
 import { NButton } from 'naive-ui/es/button'
@@ -427,6 +428,61 @@ const defaultStrategyForm = ref({
 const defaultStrategyLoading = ref(false)
 const defaultStrategySaving = ref(false)
 
+// 默认方案里的「自动控制」用与账号页相同的完整表单，而不是一组零散开关。
+// 表单 model 与 AutomationSettingsForm 共用类型，避免两份字段定义漂移。
+function createDefaultAutomationForm(): AutomationSettingsFormModel {
+  return {
+    automation: {
+      farm: false,
+      farm_harvest_tiangong: true,
+      task: false,
+      sell: true,
+      friend: false,
+      friend_auto_accept: true,
+      farm_push: false,
+      land_upgrade: true,
+      friend_steal: false,
+      friend_help: false,
+      friend_bad: true,
+      friend_help_exp_limit: false,
+      fertilizer_gift: false,
+      fertilizer_buy_organic: false,
+      fertilizer_buy_normal: false,
+      mystery_shop_auto_buy: false,
+      mystery_shop_allow_gold: true,
+      mystery_shop_allow_coupon: false,
+      mystery_shop_allow_gold_bean: false,
+      mystery_shop_allow_diamond: false,
+      mystery_shop_arrival_notify: false,
+      mystery_shop_purchase_notify: false,
+      fertilizer: 'none',
+      skip_own_weed_bug: false,
+      fertilizer_multi_season: false,
+      fertilizer_land_types: ['purple-gold', 'gold', 'black', 'red', 'normal'],
+      fertilizer_smart_seconds: 300,
+      show_manual_fertilizer: true,
+      ranch_strategy: 'level',
+      ranch_bag_fallback: 'level',
+      ranch_check_minutes: 5,
+      ranch_grass_threshold_percent: 30,
+    },
+    fertilizerBuyOrganicCount: 10,
+    fertilizerBuyOrganicThresholdHours: 10,
+    fertilizerBuyNormalCount: 10,
+    fertilizerBuyNormalThresholdHours: 10,
+    fertilizerBuyCheckIntervalMinutes: 30,
+    emailClaimHour: 10,
+    autoAcceptFriendMinLevel: 0,
+    autoAcceptRequireOwnLevel: false,
+    autoAcceptHarvestStealEnabled: true,
+    autoAcceptHarvestStealHarvest: 8,
+    autoAcceptHarvestStealSteal: 1,
+  }
+}
+const defaultPlanSection = ref<'strategy' | 'automation'>('strategy')
+const defaultAutomationForm = ref<AutomationSettingsFormModel>(createDefaultAutomationForm())
+const userAutomationForm = ref<AutomationSettingsFormModel>(createDefaultAutomationForm())
+
 async function loadDefaultStrategy() {
   if (!userStore.isAdmin)
     return
@@ -435,6 +491,12 @@ async function loadDefaultStrategy() {
     const { data } = await api.get('/api/settings/default')
     if (data?.ok && data.data) {
       const cfg = data.data
+      const base = createDefaultAutomationForm()
+      defaultAutomationForm.value = {
+        ...base,
+        ...(cfg as any),
+        automation: { ...base.automation, ...(cfg.automation || {}) },
+      }
       defaultStrategyForm.value = {
         plantingStrategy: cfg.plantingStrategy || 'max_exp',
         ranchStrategy: cfg.automation?.ranch_strategy || 'level',
@@ -457,9 +519,9 @@ async function saveDefaultStrategy() {
     const { data } = await api.post('/api/settings/default', {
       plantingStrategy: defaultStrategyForm.value.plantingStrategy,
       automation: {
+        ...defaultAutomationForm.value.automation,
         ranch_strategy: defaultStrategyForm.value.ranchStrategy,
         ranch_bag_fallback: defaultStrategyForm.value.ranchBagFallback,
-        ...defaultStrategyForm.value.automation,
       },
     })
     if (data?.ok)
@@ -492,6 +554,12 @@ async function loadUserDefaultStrategy() {
     const { data } = await api.get('/api/user/default-strategy')
     const cfg = data?.data
     if (cfg) {
+      const base = createDefaultAutomationForm()
+      userAutomationForm.value = {
+        ...base,
+        ...(cfg as any),
+        automation: { ...base.automation, ...(cfg.automation || {}) },
+      }
       userDefaultForm.value = {
         plantingStrategy: cfg.plantingStrategy || 'max_exp',
         ranchStrategy: cfg.automation?.ranch_strategy || 'level',
@@ -512,9 +580,9 @@ async function saveUserDefaultStrategy() {
     const { data } = await api.post('/api/user/default-strategy', {
       plantingStrategy: userDefaultForm.value.plantingStrategy,
       automation: {
+        ...userAutomationForm.value.automation,
         ranch_strategy: userDefaultForm.value.ranchStrategy,
         ranch_bag_fallback: userDefaultForm.value.ranchBagFallback,
-        ...userDefaultForm.value.automation,
       },
     })
     if (data?.ok)
@@ -537,6 +605,12 @@ async function useCurrentAsDefault() {
   try {
     const { data } = await api.get('/api/settings', { headers: { 'x-account-id': currentAccountId.value } })
     if (data?.ok) {
+      const base = createDefaultAutomationForm()
+      defaultAutomationForm.value = {
+        ...base,
+        ...(data.data as any),
+        automation: { ...base.automation, ...(data.data.automation || {}) },
+      }
       defaultStrategyForm.value = {
         plantingStrategy: data.data.plantingStrategy || 'max_exp',
         ranchStrategy: data.data.automation?.ranch_strategy || 'level',
@@ -2635,49 +2709,42 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
+            <div class="mb-3 flex gap-2 border-b border-gray-100 dark:border-gray-700">
+              <button type="button" class="ui-tab" :data-active="defaultPlanSection === 'strategy'" @click="defaultPlanSection = 'strategy'">策略设置</button>
+              <button type="button" class="ui-tab" :data-active="defaultPlanSection === 'automation'" @click="defaultPlanSection = 'automation'">自动控制</button>
+            </div>
+
             <div v-if="userDefaultLoading" class="py-4 text-center text-sm text-gray-500">
               <span class="i-svg-spinners-90-ring-with-bg inline-block text-2xl" />
             </div>
-            <div v-else class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <BaseSelect
-                v-model="userDefaultForm.plantingStrategy"
-                label="农场默认种植策略"
-                :options="plantingStrategyOptions"
-              />
-              <BaseSelect
-                v-model="userDefaultForm.ranchStrategy"
-                label="牧场默认养殖策略"
-                :options="ranchStrategyOptions"
-              />
-              <BaseSelect
-                v-model="userDefaultForm.ranchBagFallback"
-                label="牧场幼崽用完后"
-                :options="ranchFallbackOptions"
-              />
-            </div>
-
-            <div class="mt-4 border-t border-gray-100 pt-3 dark:border-gray-700">
-              <p class="mb-2 text-sm text-gray-700 font-medium dark:text-gray-300">自动控制默认项</p>
-              <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
-                <BaseSwitch
-                  v-for="[key, label] in defaultAutomationSwitches"
-                  :key="key"
-                  v-model="userDefaultForm.automation[key]"
-                  :label="label"
+            <template v-else>
+              <div v-if="defaultPlanSection === 'strategy'" class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <BaseSelect
+                  v-model="userDefaultForm.plantingStrategy"
+                  label="农场默认种植策略"
+                  :options="plantingStrategyOptions"
+                />
+                <BaseSelect
+                  v-model="userDefaultForm.ranchStrategy"
+                  label="牧场默认养殖策略"
+                  :options="ranchStrategyOptions"
+                />
+                <BaseSelect
+                  v-model="userDefaultForm.ranchBagFallback"
+                  label="牧场幼崽用完后"
+                  :options="ranchFallbackOptions"
                 />
               </div>
-              <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <BaseInput
-                  v-for="[key, label, min, max] in defaultAutomationNumbers"
-                  :key="key"
-                  v-model.number="userDefaultForm.automation[key]"
-                  type="number"
-                  :label="label"
-                  :min="min"
-                  :max="max"
-                />
-              </div>
-            </div>
+              <AutomationSettingsForm
+                v-else
+                v-model="userAutomationForm"
+                :saving="userDefaultSaving"
+                :in-ranch="false"
+                hide-save
+                :fertilizer-land-type-options="fertilizerLandTypeOptions"
+                :fertilizer-options="fertilizerOptions"
+              />
+            </template>
 
             <div class="mt-3 flex items-center gap-2">
               <BaseButton variant="primary" size="sm" :loading="userDefaultSaving" @click="saveUserDefaultStrategy">
@@ -2702,51 +2769,42 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
+            <div class="mb-3 flex gap-2 border-b border-gray-100 dark:border-gray-700">
+              <button type="button" class="ui-tab" :data-active="defaultPlanSection === 'strategy'" @click="defaultPlanSection = 'strategy'">策略设置</button>
+              <button type="button" class="ui-tab" :data-active="defaultPlanSection === 'automation'" @click="defaultPlanSection = 'automation'">自动控制</button>
+            </div>
+
             <div v-if="defaultStrategyLoading" class="py-4 text-center text-sm text-gray-500">
               <span class="i-svg-spinners-90-ring-with-bg inline-block text-2xl" />
             </div>
-            <div v-else class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <BaseSelect
-                v-model="defaultStrategyForm.plantingStrategy"
-                label="农场默认种植策略"
-                :options="plantingStrategyOptions"
-              />
-              <BaseSelect
-                v-model="defaultStrategyForm.ranchStrategy"
-                label="牧场默认养殖策略"
-                :options="ranchStrategyOptions"
-              />
-              <BaseSelect
-                v-model="defaultStrategyForm.ranchBagFallback"
-                label="牧场幼崽用完后"
-                :options="ranchFallbackOptions"
-              />
-            </div>
-
-            <div class="mt-4 border-t border-gray-100 pt-3 dark:border-gray-700">
-              <p class="mb-2 text-sm text-gray-700 font-medium dark:text-gray-300">
-                自动控制默认项
-              </p>
-              <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">
-                <BaseSwitch
-                  v-for="[key, label] in defaultAutomationSwitches"
-                  :key="key"
-                  v-model="defaultStrategyForm.automation[key]"
-                  :label="label"
+            <template v-else>
+              <div v-if="defaultPlanSection === 'strategy'" class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <BaseSelect
+                  v-model="defaultStrategyForm.plantingStrategy"
+                  label="农场默认种植策略"
+                  :options="plantingStrategyOptions"
+                />
+                <BaseSelect
+                  v-model="defaultStrategyForm.ranchStrategy"
+                  label="牧场默认养殖策略"
+                  :options="ranchStrategyOptions"
+                />
+                <BaseSelect
+                  v-model="defaultStrategyForm.ranchBagFallback"
+                  label="牧场幼崽用完后"
+                  :options="ranchFallbackOptions"
                 />
               </div>
-              <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <BaseInput
-                  v-for="[key, label, min, max] in defaultAutomationNumbers"
-                  :key="key"
-                  v-model.number="defaultStrategyForm.automation[key]"
-                  type="number"
-                  :label="label"
-                  :min="min"
-                  :max="max"
-                />
-              </div>
-            </div>
+              <AutomationSettingsForm
+                v-else
+                v-model="defaultAutomationForm"
+                :saving="defaultStrategySaving"
+                :in-ranch="false"
+                hide-save
+                :fertilizer-land-type-options="fertilizerLandTypeOptions"
+                :fertilizer-options="fertilizerOptions"
+              />
+            </template>
 
             <div class="mt-3 flex flex-wrap items-center gap-2">
               <BaseButton variant="primary" size="sm" :loading="defaultStrategySaving" @click="saveDefaultStrategy">

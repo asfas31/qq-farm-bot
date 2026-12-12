@@ -2,6 +2,7 @@ export {};
 const fs = require('node:fs');
 const path = require('node:path');
 const { ensureDataDir } = require('../config/runtime-paths');
+const ipGeo = require('./ip-geo');
 
 /**
  * 登录/操作审计日志。
@@ -52,6 +53,46 @@ function rotateIfNeeded(file: string): void {
 }
 
 /**
+ * 把 User-Agent 压成「浏览器 · 系统 · 设备」，原始 UA 仍保留在日志里。
+ * 只做常见客户端识别，识别不出就回落到原文，不做精确指纹。
+ */
+function parseUserAgent(uaRaw: string): { browser: string; os: string; device: string; summary: string } {
+    const ua = String(uaRaw || '');
+    if (!ua) return { browser: '', os: '', device: '', summary: '' };
+
+    let browser = '';
+    if (/MicroMessenger\/([\d.]+)/.test(ua)) browser = '微信内置浏览器';
+    else if (/QQBrowser\/([\d.]+)/.test(ua)) browser = `QQ 浏览器 ${RegExp.$1}`;
+    else if (/Edg\/([\d.]+)/.test(ua)) browser = `Edge ${RegExp.$1.split('.')[0]}`;
+    else if (/OPR\/([\d.]+)/.test(ua)) browser = `Opera ${RegExp.$1.split('.')[0]}`;
+    else if (/Firefox\/([\d.]+)/.test(ua)) browser = `Firefox ${RegExp.$1.split('.')[0]}`;
+    else if (/Chrome\/([\d.]+)/.test(ua)) browser = `Chrome ${RegExp.$1.split('.')[0]}`;
+    else if (/Safari\/([\d.]+)/.test(ua) && /Version\/([\d.]+)/.test(ua)) browser = `Safari ${RegExp.$1.split('.')[0]}`;
+    else if (/curl\/([\d.]+)/i.test(ua)) browser = `curl ${RegExp.$1}`;
+    else if (/python-requests\/([\d.]+)/i.test(ua)) browser = `python-requests ${RegExp.$1}`;
+    else if (/okhttp\/([\d.]+)/i.test(ua)) browser = `OkHttp ${RegExp.$1}`;
+
+    let os = '';
+    if (/Windows NT 10\.0/.test(ua)) os = 'Windows 10/11';
+    else if (/Windows NT 6\.3/.test(ua)) os = 'Windows 8.1';
+    else if (/Windows NT 6\.1/.test(ua)) os = 'Windows 7';
+    else if (/Android ([\d.]+)/.test(ua)) os = `Android ${RegExp.$1}`;
+    else if (/(?:iPhone|iPad|iPod).*OS ([\d_]+)/.test(ua)) os = `iOS ${RegExp.$1.replace(/_/g, '.')}`;
+    else if (/Mac OS X ([\d_]+)/.test(ua)) os = `macOS ${RegExp.$1.replace(/_/g, '.')}`;
+    else if (/Windows/.test(ua)) os = 'Windows';
+    else if (/Linux/.test(ua)) os = 'Linux';
+
+    let device = '';
+    if (/iPhone/.test(ua)) device = 'iPhone';
+    else if (/iPad/.test(ua)) device = 'iPad';
+    else if (/Android/.test(ua)) device = /Mobile/.test(ua) ? '安卓手机' : '安卓平板';
+    else if (/Windows|Macintosh|Linux/.test(ua)) device = '电脑';
+
+    const summary = [browser, os, device].filter(Boolean).join(' · ');
+    return { browser, os, device, summary };
+}
+
+/**
  * 记录一条登录/退出/重启审计。任何异常都吞掉，不影响认证与业务。
  */
 function recordLoginAudit(input: LoginAuditInput): void {
@@ -69,6 +110,8 @@ function recordLoginAudit(input: LoginAuditInput): void {
             userAgent: clip(input.userAgent || '', 300),
         };
         fs.appendFileSync(file, `${JSON.stringify(entry)}\n`, 'utf8');
+        // 归属地异步补全：写日志不等待外部接口，读日志时按 IP 合并
+        if (entry.ip && entry.ip !== 'unknown') ipGeo.warm(entry.ip);
     } catch {
         // ignore
     }
@@ -89,19 +132,25 @@ function readLines(file: string): any[] {
     }
 }
 
+function sleep(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
 /**
- * 读取审计日志（新→旧）。支持按用户名/IP/结果/动作过滤，供后台展示。
+ * 读取审计日志（新→旧）。支持按用户名/IP/结果/动作/归属地过滤，供后台展示。
+ * 归属地按 IP 从缓存合并；缓存未命中的 IP 最多等 1.5s 现场解析，保证首屏就有省市。
  */
-function listLoginAudits(options: any = {}): any[] {
+async function listLoginAudits(options: any = {}): Promise<any[]> {
     const limitRaw = Number(options.limit);
     const limit = Math.min(Math.max(Number.isFinite(limitRaw) ? Math.trunc(limitRaw) : DEFAULT_LIMIT, 1), MAX_LIMIT);
     const username = String(options.username || '').trim().toLowerCase();
     const ip = String(options.ip || '').trim();
     const result = String(options.result || '').trim();
     const action = String(options.action || '').trim();
+    const region = String(options.region || '').trim().toLowerCase();
 
     const all = [...readLines(getAuditFile()), ...readLines(`${getAuditFile()}.1`)];
-    return all
+    const filtered = all
         .filter((entry: any) => {
             if (username && !String(entry.username || '').toLowerCase().includes(username)) return false;
             if (ip && !String(entry.ip || '').includes(ip)) return false;
@@ -109,8 +158,37 @@ function listLoginAudits(options: any = {}): any[] {
             if (action && String(entry.action || '') !== action) return false;
             return true;
         })
-        .sort((a: any, b: any) => String(b.ts || '').localeCompare(String(a.ts || '')))
-        .slice(0, limit);
+        .sort((a: any, b: any) => String(b.ts || '').localeCompare(String(a.ts || '')));
+
+    // 只解析当前要展示的这一段（最多 limit 条）里未命中的 IP，避免一次打几十个外部接口
+    // 带归属地筛选时要在全量里找，只解析同样限制在 20 个 IP
+    const scope = region ? filtered : filtered.slice(0, limit);
+    const pending = Array.from(new Set(scope
+        .map((entry: any) => String(entry.ip || '').trim())
+        .filter((value: string) => value && value !== 'unknown' && !ipGeo.peek(value))))
+        .slice(0, 20);
+    if (pending.length) {
+        await Promise.race([
+            Promise.allSettled(pending.map((value: string) => ipGeo.lookup(value))),
+            sleep(2500),
+        ]);
+    }
+
+    const decorate = (entry: any) => {
+        const geo = ipGeo.peek(String(entry.ip || '').trim());
+        const device = parseUserAgent(entry.userAgent);
+        return {
+            ...entry,
+            geo,
+            geoText: ipGeo.formatGeo(geo),
+            device: device.summary,
+        };
+    };
+
+    const rows = filtered.map(decorate);
+    return (region
+        ? rows.filter((row: any) => String(row.geoText || '').toLowerCase().includes(region))
+        : rows).slice(0, limit);
 }
 
 /**
@@ -132,4 +210,5 @@ module.exports = {
     recordLoginAudit,
     listLoginAudits,
     hasSeenAdminLoginIp,
+    parseUserAgent,
 };

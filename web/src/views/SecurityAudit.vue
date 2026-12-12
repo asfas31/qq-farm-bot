@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import api, { getApiErrorMessage } from '@/api'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -36,9 +36,11 @@ const sessionBusy = ref(false)
 const audits = ref<any[]>([])
 const auditLoading = ref(false)
 const auditError = ref('')
+const autoRefresh = ref(true)
 const filters = ref({
   username: '',
   ip: '',
+  region: '',
   action: '',
   result: '',
   limit: 100,
@@ -182,6 +184,7 @@ async function loadAudits() {
         limit: filters.value.limit,
         username: filters.value.username || undefined,
         ip: filters.value.ip || undefined,
+        region: filters.value.region || undefined,
         action: filters.value.action || undefined,
         result: filters.value.result || undefined,
       },
@@ -199,14 +202,38 @@ async function loadAudits() {
 }
 
 function resetFilters() {
-  filters.value = { username: '', ip: '', action: '', result: '', limit: 100 }
+  filters.value = { username: '', ip: '', region: '', action: '', result: '', limit: 100 }
   void loadAudits()
+}
+
+// 审计页开着时每 15 秒自动刷新，归属地解析是异步的，刷新后新 IP 就有省市信息
+let refreshTimer: any = null
+function toggleAutoRefresh(value: boolean) {
+  autoRefresh.value = value
+  if (refreshTimer) {
+    clearInterval(refreshTimer)
+    refreshTimer = null
+  }
+  if (value) {
+    refreshTimer = setInterval(() => {
+      if (!auditLoading.value)
+        void loadAudits()
+    }, 15000)
+  }
 }
 
 onMounted(async () => {
   if (!userStore.isAdmin)
     return
   await Promise.all([loadSecurity(), loadAudits()])
+  toggleAutoRefresh(true)
+})
+
+onBeforeUnmount(() => {
+  if (refreshTimer) {
+    clearInterval(refreshTimer)
+    refreshTimer = null
+  }
 })
 </script>
 
@@ -330,7 +357,14 @@ onMounted(async () => {
                   <span v-if="row.current" class="ml-1 rounded bg-emerald-100 px-1 text-[10px] text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300">当前</span>
                 </td>
                 <td class="py-1.5 pr-3">{{ row.role === 'admin' ? '管理员' : '用户' }}</td>
-                <td class="py-1.5 pr-3 font-mono">{{ row.ip || '—' }}</td>
+                <td class="py-1.5 pr-3">
+                  <div class="font-mono">
+                    {{ row.ip || '—' }}
+                  </div>
+                  <div v-if="row.geoText" class="mt-0.5 text-[10px] text-gray-500 dark:text-gray-400">
+                    {{ row.geoText }}
+                  </div>
+                </td>
                 <td class="whitespace-nowrap py-1.5 pr-3">{{ formatTime(row.createdAt) }}</td>
                 <td class="whitespace-nowrap py-1.5 pr-3">{{ formatTime(row.expiresAt) }}</td>
                 <td class="py-1.5">
@@ -362,14 +396,15 @@ onMounted(async () => {
               登录日志
             </h4>
             <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-              登录、退出、重启服务、会话操作与策略变更全部留痕：时间 / 用户 / IP / 结果 / 设备
+              登录、退出、重启服务、会话操作与策略变更全部留痕：时间 / 用户 / IP / 归属地 / 设备
             </p>
           </div>
         </div>
 
-        <div class="mb-3 grid grid-cols-1 gap-2 md:grid-cols-6">
+        <div class="mb-3 grid grid-cols-1 gap-2 md:grid-cols-3 xl:grid-cols-7">
           <BaseInput v-model="filters.username" placeholder="用户名" />
           <BaseInput v-model="filters.ip" placeholder="IP 包含" />
+          <BaseInput v-model="filters.region" placeholder="归属地（省/市/运营商）" />
           <BaseSelect v-model="filters.action" :options="actionOptions" placeholder="动作" />
           <BaseSelect v-model="filters.result" :options="resultOptions" placeholder="结果" />
           <BaseInput v-model.number="filters.limit" type="number" placeholder="条数" />
@@ -381,6 +416,14 @@ onMounted(async () => {
               重置
             </BaseButton>
           </div>
+        </div>
+
+        <div class="mb-2 flex items-center justify-between text-xs text-gray-500 dark:text-gray-400">
+          <span>归属地按 IP 离线缓存解析，新 IP 首次出现约 1-2 秒后补全</span>
+          <label class="inline-flex cursor-pointer items-center gap-1.5">
+            <input v-model="autoRefresh" type="checkbox" @change="toggleAutoRefresh(autoRefresh)">
+            自动刷新 15s
+          </label>
         </div>
 
         <div v-if="auditError" class="text-xs text-red-600 dark:text-red-400">
@@ -395,6 +438,7 @@ onMounted(async () => {
                 <th class="py-1.5 pr-3 font-medium">动作</th>
                 <th class="py-1.5 pr-3 font-medium">结果</th>
                 <th class="py-1.5 pr-3 font-medium">IP</th>
+                <th class="py-1.5 pr-3 font-medium">归属地</th>
                 <th class="py-1.5 font-medium">设备</th>
               </tr>
             </thead>
@@ -420,12 +464,18 @@ onMounted(async () => {
                   <span v-if="row.reason" class="ml-1 text-[10px] text-gray-400">{{ row.reason }}</span>
                 </td>
                 <td class="whitespace-nowrap py-1.5 pr-3 font-mono">{{ row.ip }}</td>
+                <td class="py-1.5 pr-3 text-gray-600 dark:text-gray-300">
+                  <template v-if="row.geoText">
+                    {{ row.geoText }}
+                  </template>
+                  <span v-else class="text-gray-400">解析中…</span>
+                </td>
                 <td class="max-w-[240px] truncate py-1.5 text-gray-500 dark:text-gray-400" :title="row.userAgent">
-                  {{ row.userAgent || '—' }}
+                  {{ row.device || row.userAgent || '—' }}
                 </td>
               </tr>
               <tr v-if="!auditLoading && !audits.length">
-                <td colspan="6" class="py-4 text-center text-gray-400">暂无记录</td>
+                <td colspan="7" class="py-4 text-center text-gray-400">暂无记录</td>
               </tr>
             </tbody>
           </table>

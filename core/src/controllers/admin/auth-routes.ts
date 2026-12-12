@@ -9,6 +9,7 @@ const { createModuleLogger } = require('../../services/logger');
 const adminStore = require('../../models/admin-store');
 const userStore = require('../../models/user-store');
 const loginAudit = require('../../services/login-audit');
+const ipGeo = require('../../services/ip-geo');
 const securityPolicy = require('../../services/security-policy');
 const { getActiveWebBuildId } = require('./web-version');
 
@@ -36,6 +37,8 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
 
         const clientIp = getClientIp(req);
         const userAgent = String(req.headers['user-agent'] || '');
+        // 登录时就后台解析归属地：等浏览器跳到审计页时，缓存里通常已经有省市了
+        ipGeo.warm(clientIp);
         const adminInfo = adminStore.getAdminInfo();
         const isAdminLogin = String(username) === adminInfo.username;
 
@@ -213,14 +216,15 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
     });
 
     // 登录/操作审计（仅超级管理员可看），供追溯谁在什么 IP 登录过、重启过服务。
-    app.get('/api/admin/login-audits', createAdminRequired(), (req: Request, res: Response) => {
+    app.get('/api/admin/login-audits', createAdminRequired(), async (req: Request, res: Response) => {
         try {
-            const data = loginAudit.listLoginAudits({
+            const data = await loginAudit.listLoginAudits({
                 limit: req.query.limit,
                 username: req.query.username,
                 ip: req.query.ip,
                 result: req.query.result,
                 action: req.query.action,
+                region: req.query.region,
             });
             res.json({ ok: true, data });
         } catch (e: any) {
@@ -234,15 +238,21 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
             const policy = securityPolicy.getPolicy();
             const currentIp = getClientIp(req);
             const currentToken = String(req.headers['x-admin-token'] || '');
-            const sessions = userStore.listSessions().map((session: any) => ({
-                token: session.token,
-                username: session.username,
-                role: session.role,
-                ip: session.ip || '',
-                createdAt: session.createdAt,
-                expiresAt: session.expiresAt,
-                current: session.token === currentToken,
-            }));
+            const sessions = userStore.listSessions().map((session: any) => {
+                const geo = ipGeo.peek(session.ip || '');
+                if (session.ip) ipGeo.warm(session.ip);
+                return {
+                    token: session.token,
+                    username: session.username,
+                    role: session.role,
+                    ip: session.ip || '',
+                    geo,
+                    geoText: ipGeo.formatGeo(geo),
+                    createdAt: session.createdAt,
+                    expiresAt: session.expiresAt,
+                    current: session.token === currentToken,
+                };
+            });
             res.json({
                 ok: true,
                 data: {

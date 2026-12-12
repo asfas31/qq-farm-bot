@@ -5,6 +5,7 @@ import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BrandMark from '@/components/ui/BrandMark.vue'
 import { useUserStore } from '@/stores/user'
+import { runWxLoginStatusPoll } from '@/utils/wx-login-poll'
 
 declare const __APP_VERSION__: string
 
@@ -47,6 +48,21 @@ const qqGroup = ref('')
 const qqGroupLink = ref('')
 const groupCopied = ref(false)
 
+// 微信扫码登录（登录页未登录场景：建任务 → 扫码 → 确认 → 取 code → 直接登录）
+const wechatQrLoginEnabled = ref(false)
+const wxQrVisible = ref(false)
+const wxTaskId = ref('')
+const wxStatus = ref('')
+const wxError = ref('')
+const wxQrUrl = ref('')
+const wxLoading = ref(false)
+let wxFlowVersion = 0
+let wxQrObjectUrl = ''
+let wxPollTimer: ReturnType<typeof setTimeout> | undefined
+let wxPollController: AbortController | undefined
+let wxPollInFlight: Promise<void> | undefined
+let wxPollKey = ''
+
 const ANNOUNCEMENT_DISMISS_KEY = 'login_announcement_dismissed_date'
 
 function todayKey(): string {
@@ -85,6 +101,7 @@ async function loadLoginPageConfig() {
       qqGroupEnabled.value = !!data.qqGroupEnabled
       qqGroup.value = String(data.qqGroup || '')
       qqGroupLink.value = String(data.qqGroupLink || '')
+      wechatQrLoginEnabled.value = data.wechatQrLogin !== false
     }
   }
   catch {
@@ -373,6 +390,188 @@ async function fetchGameVersion() {
   }
 }
 
+// ---------- 微信扫码登录 ----------
+
+function stopWxPolling() {
+  if (wxPollTimer) {
+    clearTimeout(wxPollTimer)
+    wxPollTimer = undefined
+  }
+  wxPollController?.abort()
+  wxPollController = undefined
+}
+
+function resetWxLogin() {
+  const oldTaskId = wxTaskId.value
+  wxFlowVersion += 1
+  stopWxPolling()
+  if (oldTaskId) {
+    void api.delete(`/api/wx-login/tasks/${oldTaskId}`, { skipErrorToast: true } as any).catch(() => undefined)
+  }
+  if (wxQrObjectUrl) {
+    URL.revokeObjectURL(wxQrObjectUrl)
+    wxQrObjectUrl = ''
+  }
+  wxTaskId.value = ''
+  wxStatus.value = ''
+  wxError.value = ''
+  wxQrUrl.value = ''
+  wxLoading.value = false
+  wxQrVisible.value = false
+}
+
+// 流程版本号：新任务开始时递增，旧任务的轮询回调据此作废，避免串台
+function isWxFlowActive(taskId: string, flowVersion: number) {
+  return flowVersion === wxFlowVersion && taskId === wxTaskId.value
+}
+
+async function finishWxLogin(code: string, openid: string, nickname: string) {
+  const result = await userStore.wxLogin(code, openid, nickname)
+  if (result.ok) {
+    // 登录成功：销毁任务后回首页，与密码登录一致
+    resetWxLogin()
+    setTimeout(() => {
+      window.location.href = '/'
+    }, 400)
+    return
+  }
+  wxError.value = result.error || '微信登录失败，请重试'
+}
+
+async function getWxCodeAndLogin(taskId: string, flowVersion: number) {
+  if (!isWxFlowActive(taskId, flowVersion))
+    return
+  const codeResult = await api.post(`/api/wx-login/tasks/${taskId}/code`)
+  if (!isWxFlowActive(taskId, flowVersion))
+    return
+  const code = String(codeResult.data?.data?.code || '').trim()
+  const nickname = String(codeResult.data?.data?.nickname || '').trim()
+  const openid = String(codeResult.data?.data?.openid || '').trim()
+  if (!code || !openid)
+    throw new Error('未获取到登录 Code')
+
+  await finishWxLogin(code, openid, nickname)
+}
+
+async function confirmWxLogin(taskId: string, flowVersion: number) {
+  if (!isWxFlowActive(taskId, flowVersion))
+    return
+  wxStatus.value = '正在建立登录会话...'
+  await api.post(`/api/wx-login/tasks/${taskId}/confirm`)
+  if (!isWxFlowActive(taskId, flowVersion))
+    return
+  await getWxCodeAndLogin(taskId, flowVersion)
+}
+
+async function pollWxLoginRequest(taskId: string, flowVersion: number) {
+  if (!isWxFlowActive(taskId, flowVersion))
+    return
+
+  const controller = new AbortController()
+  wxPollController = controller
+  try {
+    const response = await runWxLoginStatusPoll(() => api.get(`/api/wx-login/tasks/${taskId}/status`, {
+      timeout: 40000,
+      signal: controller.signal,
+      skipErrorToast: true,
+    } as any))
+    if (!isWxFlowActive(taskId, flowVersion))
+      return
+    const status = response.data?.data?.status
+    if (status === 'waiting') {
+      wxStatus.value = '等待微信扫码'
+    }
+    else if (status === 'scanned') {
+      wxStatus.value = '已扫码，请在手机上确认'
+    }
+    else if (status === 'authorized') {
+      stopWxPolling()
+      await confirmWxLogin(taskId, flowVersion)
+      return
+    }
+    else if (['cancelled', 'expired', 'failed'].includes(status)) {
+      wxError.value = '二维码已失效，请重新获取'
+      return
+    }
+    wxPollTimer = setTimeout(() => void pollWxLogin(taskId, flowVersion), 1200)
+  }
+  catch (error: any) {
+    if (!isWxFlowActive(taskId, flowVersion) || error?.name === 'CanceledError' || error?.code === 'ERR_CANCELED')
+      return
+    wxError.value = getApiErrorMessage(error, '登录状态检查失败')
+  }
+  finally {
+    if (wxPollController === controller)
+      wxPollController = undefined
+  }
+}
+
+async function pollWxLogin(taskId: string, flowVersion: number) {
+  if (!isWxFlowActive(taskId, flowVersion))
+    return
+
+  // 串行化轮询：上一轮未结束时先等待，避免并发请求打爆任务状态
+  const previous = wxPollInFlight
+  const previousKey = wxPollKey
+  if (previous) {
+    await previous.catch(() => undefined)
+    if (!isWxFlowActive(taskId, flowVersion))
+      return
+    if (previousKey === `${taskId}:${flowVersion}`)
+      return
+  }
+
+  const current = pollWxLoginRequest(taskId, flowVersion)
+  wxPollInFlight = current
+  wxPollKey = `${taskId}:${flowVersion}`
+  try {
+    await current
+  }
+  finally {
+    if (wxPollInFlight === current) {
+      wxPollInFlight = undefined
+      wxPollKey = ''
+    }
+  }
+}
+
+async function startWxLogin() {
+  if (!wechatQrLoginEnabled.value)
+    return
+  resetWxLogin()
+  const flowVersion = wxFlowVersion
+  wxQrVisible.value = true
+  wxLoading.value = true
+  try {
+    const response = await api.post('/api/wx-login/tasks', { app_id: 'wx5306c5978fdb76e4' })
+    const task = response.data?.data
+    const taskId = String(task?.task_id || '')
+    if (!taskId)
+      throw new Error('未创建登录任务')
+    if (flowVersion !== wxFlowVersion) {
+      void api.delete(`/api/wx-login/tasks/${taskId}`, { skipErrorToast: true } as any).catch(() => undefined)
+      return
+    }
+    wxTaskId.value = taskId
+    const qrResponse = await api.get(task.qr_url, { responseType: 'blob' })
+    if (!isWxFlowActive(taskId, flowVersion))
+      return
+    wxQrObjectUrl = URL.createObjectURL(qrResponse.data)
+    wxQrUrl.value = wxQrObjectUrl
+    wxStatus.value = '等待微信扫码'
+    void pollWxLogin(taskId, flowVersion)
+  }
+  catch (error: any) {
+    if (flowVersion !== wxFlowVersion)
+      return
+    wxError.value = getApiErrorMessage(error, '二维码获取失败')
+  }
+  finally {
+    if (flowVersion === wxFlowVersion)
+      wxLoading.value = false
+  }
+}
+
 onMounted(() => {
   fetchGameVersion()
   loadFreeClaimConfig()
@@ -503,6 +702,36 @@ onMounted(() => {
             登录
           </span>
         </BaseButton>
+
+        <div v-if="wechatQrLoginEnabled" class="wx-login-entry">
+          <div class="wx-login-divider">
+            <span>或</span>
+          </div>
+          <button type="button" class="wx-login-btn" @click="startWxLogin">
+            <span class="i-carbon-qr-code" />
+            微信扫码登录
+          </button>
+
+          <div v-if="wxQrVisible" class="wx-qr-panel">
+            <div class="wx-qr-wrap">
+              <img
+                v-if="wxQrUrl"
+                :src="wxQrUrl"
+                alt="微信登录二维码"
+                class="wx-qr-img"
+              />
+              <div v-else class="wx-qr-placeholder">
+                <span class="i-carbon-qr-code text-3xl" />
+              </div>
+            </div>
+            <p v-if="wxStatus" class="wx-qr-status">{{ wxStatus }}</p>
+            <p v-if="wxError" class="form-hint error">{{ wxError }}</p>
+            <div class="wx-qr-actions">
+              <button type="button" class="wx-qr-action" @click="startWxLogin">重新获取</button>
+              <button type="button" class="wx-qr-action" @click="resetWxLogin">取消</button>
+            </div>
+          </div>
+        </div>
 
         <p class="mode-hint">
           还没有账号？<button type="button" class="link-btn" @click="switchMode('register')">用卡密开通</button>
@@ -876,6 +1105,112 @@ onMounted(() => {
   color: var(--ui-muted);
   font-size: 12px;
   text-align: center;
+}
+
+/* ==================== 微信扫码登录 ==================== */
+.wx-login-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wx-login-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ui-subtle);
+  font-size: 11px;
+}
+
+.wx-login-divider::before,
+.wx-login-divider::after {
+  flex: 1;
+  height: 1px;
+  background: var(--ui-border);
+}
+
+.wx-login-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 38px;
+  border: 1px solid color-mix(in srgb, var(--ui-primary) 45%, var(--ui-border));
+  border-radius: 10px;
+  color: var(--ui-primary);
+  font-size: 13px;
+  font-weight: var(--fw-600);
+  background: var(--ui-primary-soft);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.wx-login-btn:hover {
+  border-color: var(--ui-primary);
+  background: color-mix(in srgb, var(--ui-primary) 16%, transparent);
+}
+
+.wx-qr-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 12px 12px;
+  border: 1px solid var(--ui-border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ui-surface-strong) 55%, transparent);
+}
+
+.wx-qr-wrap {
+  display: grid;
+  width: 168px;
+  height: 168px;
+  place-items: center;
+  padding: 8px;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.wx-qr-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.wx-qr-placeholder {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+  color: var(--ui-muted);
+}
+
+.wx-qr-status {
+  margin: 0;
+  color: var(--ui-ink);
+  font-size: 12px;
+  text-align: center;
+}
+
+.wx-qr-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.wx-qr-action {
+  padding: 4px 12px;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  color: var(--ui-muted);
+  font-size: 12px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.wx-qr-action:hover {
+  color: var(--ui-ink);
+  border-color: var(--ui-primary);
 }
 
 .link-btn {

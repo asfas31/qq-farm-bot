@@ -73,6 +73,23 @@ export const useUserStore = defineStore('user', () => {
     }
   }
 
+  /** 微信扫码登录：后端用一次性 code 校验并直接登录/建号，成功即写入会话 */
+  async function wxLogin(code: string, openid: string, nickname = ''): Promise<LoginResult> {
+    try {
+      const res = await api.post('/api/wx-login/login', { code, openid, nickname })
+      if (res.data.ok) {
+        applyAuth(res.data.data)
+      }
+      return res.data
+    }
+    catch (error: any) {
+      const data = error.response?.data
+      return data
+        ? { ok: false, error: getApiErrorMessage(data, '网络错误'), errorType: data.errorType, remainingMs: data.remainingMs }
+        : { ok: false, error: getApiErrorMessage(error, '网络错误') }
+    }
+  }
+
   async function register(cardKey: string, usernameInput: string, password: string) {
     try {
       const res = await api.post('/api/register', { cardKey, username: usernameInput, password })
@@ -150,6 +167,7 @@ export const useUserStore = defineStore('user', () => {
     expiresText,
     applyAuth,
     login,
+    wxLogin,
     register,
     redeem,
     logout,

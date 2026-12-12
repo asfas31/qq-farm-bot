@@ -58,6 +58,8 @@ interface UserRecord {
     pushBinding?: PushBinding;
     pushSettings?: UserPushSettings;
     defaultStrategy?: UserDefaultStrategy;
+    /** 微信扫码登录用户的 OpenID，存在时该账号仅能通过微信扫码登录 */
+    wxOpenid?: string;
 }
 
 interface UsersData {
@@ -172,6 +174,7 @@ function normalizeUser(raw: any): UserRecord | null {
         pushBinding: normalizePushBinding(raw.pushBinding) || undefined,
         pushSettings: normalizeUserPushSettings(raw.pushSettings),
         defaultStrategy: normalizeUserDefaultStrategy(raw.defaultStrategy),
+        wxOpenid: raw.wxOpenid ? String(raw.wxOpenid) : undefined,
     };
 }
 
@@ -259,6 +262,42 @@ function findByUsername(username: string): UserRecord | null {
     if (!key) return null;
     const data = loadUsers();
     return data.users.find(user => user.username.toLowerCase() === key) || null;
+}
+
+function findByWxOpenid(openid: string): UserRecord | null {
+    const key = String(openid || '').trim();
+    if (!key) return null;
+    const data = loadUsers();
+    return data.users.find(user => user.wxOpenid === key) || null;
+}
+
+/**
+ * 微信扫码登录用户建号：无密码，只能通过微信扫码进入；
+ * 有效期沿用默认天数，可被登录设置里的微信扫码默认天数覆盖。
+ */
+function createWxUser(input: { openid: string; nickname?: string; days: number }) {
+    const openid = String(input.openid || '').trim();
+    if (!openid) return { ok: false as const, error: '缺少微信 OpenID' };
+    if (findByWxOpenid(openid)) return { ok: false as const, error: '该微信已注册' };
+    const data = loadUsers();
+    const id = String(data.nextId++);
+    const now = Date.now();
+    const days = Math.max(1, Math.min(3650, Math.floor(Number(input.days) || 1)));
+    const username = `wx_${crypto.randomBytes(6).toString('hex')}`;
+    const user: UserRecord = {
+        id,
+        username,
+        password: security.hashPassword(crypto.randomBytes(24).toString('hex')),
+        role: 'user',
+        createdAt: now,
+        expiresAt: now + days * 24 * 60 * 60 * 1000,
+        enabled: true,
+        wxOpenid: openid,
+        note: input.nickname ? String(input.nickname).slice(0, 64) : undefined,
+    };
+    data.users.push(user);
+    saveUsers();
+    return { ok: true as const, user: publicUser(user) };
 }
 
 function listUsers() {
@@ -575,7 +614,9 @@ module.exports = {
     listUsers,
     findById,
     findByUsername,
+    findByWxOpenid,
     createUser,
+    createWxUser,
     validateUser,
     extendUser,
     setUserEnabled,

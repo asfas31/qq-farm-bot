@@ -205,9 +205,11 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
     });
 
     app.use('/api', (req: Request, res: Response, next: any) => {
+        // /wx-login 整组面向未登录的登录页，放行公开访问（见 wx-login-routes）
         if (req.path === '/login' || req.path === '/register' || req.path === '/game-version'
             || req.path === '/free-claim' || req.path === '/free-claim/config'
-            || req.path === '/free-claim/challenge' || req.path === '/login-page-config') return next();
+            || req.path === '/free-claim/challenge' || req.path === '/login-page-config'
+            || req.path === '/wx-login' || req.path.startsWith('/wx-login/')) return next();
         return authRequired(req, res, next);
     });
 

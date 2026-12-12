@@ -22,6 +22,7 @@ import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseSwitch from '@/components/ui/BaseSwitch.vue'
+import BaseTextarea from '@/components/ui/BaseTextarea.vue'
 import { useUnsavedEditGuard } from '@/composables/useUnsavedEditGuard'
 import { getPlatformClass, getPlatformLabel, useAccountStore } from '@/stores/account'
 import { useAppUpdateStore } from '@/stores/app-update'
@@ -68,8 +69,10 @@ watch(activeTab, (newTab) => {
       query: { ...route.query, tab: newTab },
     })
   }
-  if (newTab === 'system' && userStore.isAdmin)
+  if (newTab === 'system' && userStore.isAdmin) {
     void loadLoginAudits()
+    void loadSecurityInfo()
+  }
 })
 
 watch(() => route.query.tab, (value) => {
@@ -179,8 +182,10 @@ onMounted(async () => {
     await settingStore.fetchSettings('')
   await loadAccountDevice()
   await Promise.all([loadSystemConfig(), loadDevicePresets(), loadUpdateStatus(), loadDefaultStrategy(), loadUserDefaultStrategy()])
-  if (activeTab.value === 'system' && userStore.isAdmin)
+  if (activeTab.value === 'system' && userStore.isAdmin) {
     void loadLoginAudits()
+    void loadSecurityInfo()
+  }
 })
 
 function openSettings(account: any) {
@@ -1409,14 +1414,13 @@ const passwordForm = ref({
 const loginAudits = ref<any[]>([])
 const loginAuditLoading = ref(false)
 const loginAuditError = ref('')
-
 function formatAuditTime(value: string) {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? (value || '—') : date.toLocaleString('zh-CN', { hour12: false })
 }
 
 function formatAuditAction(action: string) {
-  return { login: '登录', logout: '退出', restart: '重启服务' }[action] || action || '—'
+  return { login: '登录', logout: '退出', restart: '重启服务', session: '会话操作', policy: '安全策略' }[action] || action || '—'
 }
 
 async function loadLoginAudits() {
@@ -1436,6 +1440,122 @@ async function loadLoginAudits() {
   finally {
     loginAuditLoading.value = false
   }
+}
+
+// ==================== 安全策略 / 在线会话 ====================
+const securityLoading = ref(false)
+const securitySaving = ref(false)
+const securityError = ref('')
+const securityNotice = ref('')
+const securityInfo = ref<any>(null)
+const securityForm = ref({
+  allowlistText: '',
+  adminIpBinding: true,
+  flagNewAdminIp: true,
+  trustedProxiesText: '127.0.0.1\n::1',
+})
+const securitySessions = ref<any[]>([])
+const securityCurrentIp = ref('')
+const securityCurrentIpAllowed = ref(true)
+
+function applySecurityInfo(info: any) {
+  securityInfo.value = info || null
+  const policy = info?.policy || {}
+  securityForm.value = {
+    allowlistText: Array.isArray(policy.adminIpAllowlist) ? policy.adminIpAllowlist.join('\n') : '',
+    adminIpBinding: policy.adminIpBinding !== false,
+    flagNewAdminIp: policy.flagNewAdminIp !== false,
+    trustedProxiesText: Array.isArray(policy.trustedProxies) ? policy.trustedProxies.join('\n') : '',
+  }
+  securitySessions.value = Array.isArray(info?.sessions) ? info.sessions : []
+  securityCurrentIp.value = String(info?.currentIp || '')
+  securityCurrentIpAllowed.value = info?.currentIpAllowed !== false
+}
+
+async function loadSecurityInfo() {
+  if (!userStore.isAdmin)
+    return
+  securityLoading.value = true
+  securityError.value = ''
+  try {
+    const { data } = await api.get('/api/admin/security')
+    if (!data?.ok)
+      throw new Error(getApiErrorMessage(data, '加载安全设置失败'))
+    applySecurityInfo(data.data)
+  }
+  catch (e: any) {
+    securityError.value = getApiErrorMessage(e, '加载安全设置失败')
+  }
+  finally {
+    securityLoading.value = false
+  }
+}
+
+function splitRules(text: string) {
+  return String(text || '')
+    .split(/[\s,;]+/)
+    .map(item => item.trim())
+    .filter(Boolean)
+}
+
+async function saveSecurityPolicy() {
+  if (!userStore.isAdmin)
+    return
+  securitySaving.value = true
+  securityError.value = ''
+  securityNotice.value = ''
+  try {
+    const { data } = await api.put('/api/admin/security', {
+      adminIpAllowlist: splitRules(securityForm.value.allowlistText),
+      adminIpBinding: securityForm.value.adminIpBinding,
+      flagNewAdminIp: securityForm.value.flagNewAdminIp,
+      trustedProxies: splitRules(securityForm.value.trustedProxiesText),
+    })
+    if (!data?.ok)
+      throw new Error(getApiErrorMessage(data, '保存安全设置失败'))
+    applySecurityInfo(data.data)
+    securityNotice.value = data.data?.currentIpAllowed === false
+      ? '已保存，但当前 IP 不在白名单内：刷新页面后需要换到白名单网络才能重新登录管理员'
+      : '安全设置已保存'
+  }
+  catch (e: any) {
+    securityError.value = getApiErrorMessage(e, '保存安全设置失败')
+  }
+  finally {
+    securitySaving.value = false
+  }
+}
+
+async function revokeSessions(payload: { token?: string, role?: string, all?: boolean }) {
+  if (!userStore.isAdmin)
+    return
+  securitySaving.value = true
+  securityError.value = ''
+  securityNotice.value = ''
+  try {
+    const { data } = await api.post('/api/admin/sessions/revoke', payload)
+    if (!data?.ok)
+      throw new Error(getApiErrorMessage(data, '作废会话失败'))
+    securityNotice.value = `已作废 ${data.data?.revoked ?? 0} 个会话`
+    if (data.data?.selfRevoked) {
+      await loadLoginAudits()
+      userStore.logout()
+      return
+    }
+    await loadSecurityInfo()
+    await loadLoginAudits()
+  }
+  catch (e: any) {
+    securityError.value = getApiErrorMessage(e, '作废会话失败')
+  }
+  finally {
+    securitySaving.value = false
+  }
+}
+
+function formatSessionTime(value: number) {
+  const date = new Date(Number(value) || 0)
+  return Number.isNaN(date.getTime()) || !value ? '—' : date.toLocaleString('zh-CN', { hour12: false })
 }
 
 const localOffline = ref(normalizeOfflineConfig())
@@ -3331,6 +3451,146 @@ onBeforeUnmount(() => {
                       <tr v-if="!loginAuditLoading && !loginAudits.length">
                         <td colspan="6" class="py-4 text-center text-gray-400">
                           暂无记录（新版本上线后开始记录，历史上线信息仍在 combined.log）
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section class="farm-card rounded-lg p-4">
+                <div class="mb-4 flex items-start gap-3">
+                  <div class="h-9 w-9 flex shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-600 dark:bg-amber-900/25 dark:text-amber-400">
+                    <span class="i-carbon-security text-xl" />
+                  </div>
+                  <div class="min-w-0 flex-1">
+                    <h4 class="text-base text-gray-900 font-bold dark:text-gray-100">
+                      安全策略
+                    </h4>
+                    <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                      限制管理员登录来源、把会话绑到登录 IP，并可随时把在线会话踢下线
+                    </p>
+                  </div>
+                  <div class="flex shrink-0 items-center gap-2">
+                    <BaseButton
+                      variant="secondary"
+                      size="sm"
+                      :loading="securityLoading"
+                      @click="loadSecurityInfo"
+                    >
+                      刷新
+                    </BaseButton>
+                    <BaseButton
+                      variant="primary"
+                      size="sm"
+                      :loading="securitySaving"
+                      @click="saveSecurityPolicy"
+                    >
+                      保存
+                    </BaseButton>
+                  </div>
+                </div>
+
+                <div class="mb-3 flex flex-wrap items-center gap-2 text-xs">
+                  <span class="text-gray-500 dark:text-gray-400">当前 IP</span>
+                  <span class="rounded bg-gray-100 px-2 py-0.5 font-mono dark:bg-gray-800">{{ securityCurrentIp || '—' }}</span>
+                  <span
+                    v-if="securityCurrentIp && !securityCurrentIpAllowed"
+                    class="text-amber-600 dark:text-amber-400"
+                  >不在白名单内，保存后需换网络才能登录管理员</span>
+                </div>
+
+                <div v-if="securityError" class="mb-2 text-xs text-red-600 dark:text-red-400">
+                  {{ securityError }}
+                </div>
+                <div v-if="securityNotice" class="mb-2 text-xs text-emerald-600 dark:text-emerald-400">
+                  {{ securityNotice }}
+                </div>
+
+                <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                  <BaseTextarea
+                    v-model="securityForm.allowlistText"
+                    label="管理员登录 IP 白名单"
+                    :rows="4"
+                    placeholder="每行一条，支持 1.2.3.4 / 223.73.0.0/16 / 223.73.*.*，留空表示不限制"
+                  />
+                  <div class="flex flex-col gap-3">
+                    <div class="border border-gray-200 rounded-lg bg-gray-50/70 p-3 dark:border-gray-700 dark:bg-gray-800/40">
+                      <BaseSwitch v-model="securityForm.adminIpBinding" label="管理员会话绑定登录 IP（换 IP 即失效）" />
+                    </div>
+                    <div class="border border-gray-200 rounded-lg bg-gray-50/70 p-3 dark:border-gray-700 dark:bg-gray-800/40">
+                      <BaseSwitch v-model="securityForm.flagNewAdminIp" label="新 IP 首次登录写入告警日志" />
+                    </div>
+                  </div>
+                </div>
+
+                <details class="mt-3 text-xs text-gray-500 dark:text-gray-400">
+                  <summary class="cursor-pointer select-none">
+                    反向代理信任列表（只有这里列出的地址才能通过 X-Forwarded-For 传真实 IP）
+                  </summary>
+                  <div class="mt-2">
+                    <BaseTextarea
+                      v-model="securityForm.trustedProxiesText"
+                      :rows="2"
+                      placeholder="127.0.0.1&#10;::1"
+                    />
+                  </div>
+                </details>
+
+                <div class="mt-4 flex items-center justify-between border-t pt-3 dark:border-gray-700">
+                  <h5 class="text-sm text-gray-800 font-semibold dark:text-gray-200">
+                    在线会话
+                    <span class="ml-1 text-xs text-gray-400 font-normal">{{ securitySessions.length }} 个</span>
+                  </h5>
+                  <BaseButton
+                    variant="secondary"
+                    size="sm"
+                    :disabled="!securitySessions.length"
+                    :loading="securitySaving"
+                    @click="revokeSessions({ all: true })"
+                  >
+                    全部下线
+                  </BaseButton>
+                </div>
+                <div class="mt-2 overflow-x-auto">
+                  <table class="w-full min-w-[560px] text-left text-xs">
+                    <thead class="text-gray-500 dark:text-gray-400">
+                      <tr>
+                        <th class="py-1.5 pr-3 font-medium">用户</th>
+                        <th class="py-1.5 pr-3 font-medium">角色</th>
+                        <th class="py-1.5 pr-3 font-medium">IP</th>
+                        <th class="py-1.5 pr-3 font-medium">登录时间</th>
+                        <th class="py-1.5 pr-3 font-medium">到期</th>
+                        <th class="py-1.5 font-medium">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr
+                        v-for="row in securitySessions"
+                        :key="row.token"
+                        class="border-t border-gray-100 dark:border-gray-700/60"
+                      >
+                        <td class="py-1.5 pr-3">
+                          {{ row.username }}
+                          <span v-if="row.current" class="ml-1 rounded bg-emerald-100 px-1 text-[10px] text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300">当前</span>
+                        </td>
+                        <td class="py-1.5 pr-3">{{ row.role === 'admin' ? '管理员' : '用户' }}</td>
+                        <td class="py-1.5 pr-3 font-mono">{{ row.ip || '—' }}</td>
+                        <td class="whitespace-nowrap py-1.5 pr-3">{{ formatSessionTime(row.createdAt) }}</td>
+                        <td class="whitespace-nowrap py-1.5 pr-3">{{ formatSessionTime(row.expiresAt) }}</td>
+                        <td class="py-1.5">
+                          <button
+                            type="button"
+                            class="text-red-600 hover:underline dark:text-red-400"
+                            @click="revokeSessions({ token: row.token })"
+                          >
+                            下线
+                          </button>
+                        </td>
+                      </tr>
+                      <tr v-if="!securityLoading && !securitySessions.length">
+                        <td colspan="6" class="py-4 text-center text-gray-400">
+                          暂无在线会话
                         </td>
                       </tr>
                     </tbody>

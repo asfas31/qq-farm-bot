@@ -484,6 +484,26 @@ function revokeRoleSessions(role: 'admin' | 'user'): void {
     if (changed) saveSessions();
 }
 
+/** 列出未过期会话（新→旧），供管理员查看登录来源并逐个踢下线。 */
+function listSessions(): SessionRecord[] {
+    const data = loadSessions();
+    const now = Date.now();
+    return Object.values(data.sessions)
+        .filter(session => session && session.expiresAt > now)
+        .sort((a, b) => b.createdAt - a.createdAt);
+}
+
+/** 清空全部会话，返回被清理的数量。 */
+function revokeAllSessions(): number {
+    const data = loadSessions();
+    const count = Object.keys(data.sessions).length;
+    if (count) {
+        data.sessions = {};
+        saveSessions();
+    }
+    return count;
+}
+
 function stats() {
     const now = Date.now();
     const users = loadUsers().users;
@@ -567,6 +587,8 @@ module.exports = {
     revokeSession,
     revokeUserSessions,
     revokeRoleSessions,
+    listSessions,
+    revokeAllSessions,
     publicUser,
     getPushBinding,
     setPushBinding,

@@ -14,7 +14,7 @@ const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 1000;
 
 type AuditRole = 'admin' | 'user' | 'unknown';
-type AuditAction = 'login' | 'logout' | 'restart';
+type AuditAction = 'login' | 'logout' | 'restart' | 'session' | 'policy';
 
 interface LoginAuditInput {
     username?: string;
@@ -113,7 +113,23 @@ function listLoginAudits(options: any = {}): any[] {
         .slice(0, limit);
 }
 
+/**
+ * 该 IP 是否已经成功登录过管理员面板（用于「新 IP 登录」告警）。
+ * 只看最近两个审计文件；首次部署（日志为空）时返回 false。
+ */
+function hasSeenAdminLoginIp(ip: string): boolean {
+    const target = String(ip || '').trim();
+    if (!target) return false;
+    const all = [...readLines(getAuditFile()), ...readLines(`${getAuditFile()}.1`)];
+    return all.some((entry: any) => entry
+        && entry.role === 'admin'
+        && entry.action === 'login'
+        && entry.result === 'success'
+        && String(entry.ip || '').trim() === target);
+}
+
 module.exports = {
     recordLoginAudit,
     listLoginAudits,
+    hasSeenAdminLoginIp,
 };

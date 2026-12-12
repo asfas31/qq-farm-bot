@@ -9,6 +9,7 @@ const { createModuleLogger } = require('../../services/logger');
 const adminStore = require('../../models/admin-store');
 const userStore = require('../../models/user-store');
 const loginAudit = require('../../services/login-audit');
+const securityPolicy = require('../../services/security-policy');
 const { getActiveWebBuildId } = require('./web-version');
 
 const {
@@ -39,6 +40,27 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
         const isAdminLogin = String(username) === adminInfo.username;
 
         if (isAdminLogin) {
+            // 管理员登录 IP 白名单：即便密码泄漏，非白名单来源也拿不到会话。
+            if (!securityPolicy.isAdminIpAllowed(clientIp)) {
+                adminLogger.warn('管理员登录被 IP 白名单拦截', { username, ip: clientIp });
+                loginAudit.recordLoginAudit({
+                    username: String(username),
+                    role: 'admin',
+                    ip: clientIp,
+                    action: 'login',
+                    result: 'failure',
+                    reason: 'ip_not_allowed',
+                    userAgent,
+                });
+                return res.status(403).json({
+                    ok: false,
+                    error: '当前 IP 不在管理员登录白名单内',
+                    errorType: 'ip_forbidden',
+                });
+            }
+
+            const isNewIp = securityPolicy.getPolicy().flagNewAdminIp
+                && !loginAudit.hasSeenAdminLoginIp(clientIp);
             const result = adminStore.validateAdmin(String(username), String(password), clientIp);
             if (result?.error) {
                 const statusCode = result.error === 'rate_limit' ? 429 : result.error === 'locked' ? 423 : 401;
@@ -68,13 +90,18 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
             });
             const token = session.token;
             ctx.tokens.add(token);
-            adminLogger.info('超级管理员登录成功', { username: result.username, ip: clientIp });
+            if (isNewIp) {
+                // 新 IP 首次成功登录：单独一条高优先级日志，方便事后回溯「谁第一次从哪进来」。
+                adminLogger.warn('管理员从新 IP 登录', { username: result.username, ip: clientIp, userAgent });
+            }
+            adminLogger.info('超级管理员登录成功', { username: result.username, ip: clientIp, newIp: isNewIp });
             loginAudit.recordLoginAudit({
                 username: result.username,
                 role: 'admin',
                 ip: clientIp,
                 action: 'login',
                 result: 'success',
+                reason: isNewIp ? 'new_ip' : '',
                 userAgent,
             });
             return res.json({
@@ -84,6 +111,7 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
                     role: 'admin',
                     user: { username: result.username },
                     mustChangePassword: result.mustChangePassword === true,
+                    newIp: isNewIp,
                 },
             });
         }
@@ -195,6 +223,124 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
                 action: req.query.action,
             });
             res.json({ ok: true, data });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+
+    // 安全策略 + 在线会话：一次请求拿全，面板设置页直接渲染。
+    app.get('/api/admin/security', createAdminRequired(), (req: Request, res: Response) => {
+        try {
+            const policy = securityPolicy.getPolicy();
+            const currentIp = getClientIp(req);
+            const currentToken = String(req.headers['x-admin-token'] || '');
+            const sessions = userStore.listSessions().map((session: any) => ({
+                token: session.token,
+                username: session.username,
+                role: session.role,
+                ip: session.ip || '',
+                createdAt: session.createdAt,
+                expiresAt: session.expiresAt,
+                current: session.token === currentToken,
+            }));
+            res.json({
+                ok: true,
+                data: {
+                    policy,
+                    currentIp,
+                    currentIpAllowed: securityPolicy.isAdminIpAllowed(currentIp),
+                    sessions,
+                },
+            });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+
+    app.put('/api/admin/security', createAdminRequired(), (req: Request, res: Response) => {
+        try {
+            const auth = getAuth(req);
+            const currentIp = getClientIp(req);
+            const next = securityPolicy.savePolicy({
+                adminIpAllowlist: req.body?.adminIpAllowlist,
+                adminIpBinding: req.body?.adminIpBinding,
+                trustedProxies: req.body?.trustedProxies,
+                flagNewAdminIp: req.body?.flagNewAdminIp,
+            });
+            loginAudit.recordLoginAudit({
+                username: auth?.username || 'admin',
+                role: 'admin',
+                ip: currentIp,
+                action: 'policy',
+                result: 'success',
+                reason: `allowlist=${next.adminIpAllowlist.join(',') || 'ALL'} binding=${next.adminIpBinding}`,
+                userAgent: String(req.headers['user-agent'] || ''),
+            });
+            adminLogger.info('安全策略已更新', {
+                ip: currentIp,
+                allowlist: next.adminIpAllowlist,
+                binding: next.adminIpBinding,
+            });
+            res.json({
+                ok: true,
+                data: {
+                    policy: next,
+                    currentIp,
+                    // 把自己关在门外时提前提示，避免保存后一脸懵
+                    currentIpAllowed: securityPolicy.isAdminIpAllowed(currentIp),
+                },
+            });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+
+    // 踢下线：单个 token、整个角色、或全部会话。
+    app.post('/api/admin/sessions/revoke', createAdminRequired(), (req: Request, res: Response) => {
+        try {
+            const auth = getAuth(req);
+            const currentToken = String(req.headers['x-admin-token'] || '');
+            const targetToken = String(req.body?.token || '');
+            const role = req.body?.role === 'admin' || req.body?.role === 'user' ? req.body.role : '';
+            const all = req.body?.all === true;
+
+            let revoked = 0;
+            if (all) {
+                revoked = userStore.revokeAllSessions();
+            } else if (targetToken) {
+                userStore.revokeSession(targetToken);
+                revoked = 1;
+            } else if (role) {
+                const before = userStore.listSessions().filter((item: any) => item.role === role).length;
+                userStore.revokeRoleSessions(role);
+                revoked = before;
+            } else {
+                return res.status(400).json({ ok: false, error: '请指定要作废的会话' });
+            }
+
+            // 内存 token 集合也要跟着清，否则本进程内旧 token 仍然可用
+            if (ctx.tokens instanceof Set) {
+                for (const token of Array.from(ctx.tokens as Set<string>)) {
+                    if (!userStore.getSession(token)) (ctx.tokens as Set<string>).delete(token);
+                }
+            }
+
+            loginAudit.recordLoginAudit({
+                username: auth?.username || 'admin',
+                role: 'admin',
+                ip: getClientIp(req),
+                action: 'session',
+                result: 'success',
+                reason: all ? `revoke_all=${revoked}` : `revoke=${role || targetToken.slice(0, 8)}=${revoked}`,
+                userAgent: String(req.headers['user-agent'] || ''),
+            });
+            res.json({
+                ok: true,
+                data: {
+                    revoked,
+                    selfRevoked: all || targetToken === currentToken,
+                },
+            });
         } catch (e: any) {
             handleApiError(res, e);
         }

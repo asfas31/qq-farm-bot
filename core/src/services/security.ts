@@ -6,6 +6,8 @@ export {};
 
 const crypto = require('node:crypto');
 const { createModuleLogger } = require('./logger');
+const netIp = require('./net-ip');
+const securityPolicy = require('./security-policy');
 
 const logger: any = createModuleLogger('security');
 
@@ -28,31 +30,27 @@ const SECURITY_CONFIG: SecurityConfig = {
 };
 
 function getClientIp(req: any): string {
+    // 与 controllers/admin/middleware 保持同一套规则：
+    // 只有来自可信代理的连接才采信转发头，直连时一律用 TCP 层地址。
+    const socketIp: string = netIp.normalizeIp(
+        req.socket?.remoteAddress || req.connection?.remoteAddress || '',
+    );
+    if (!socketIp) return 'unknown';
+    if (!securityPolicy.isTrustedProxy(socketIp)) return socketIp;
+
     const cfIp: string | undefined = req.headers['cf-connecting-ip'];
-    if (cfIp) return cfIp.trim();
+    if (cfIp) return netIp.normalizeIp(String(cfIp).split(',')[0]);
 
     const xRealIp: string | undefined = req.headers['x-real-ip'];
-    if (xRealIp) return xRealIp.trim();
+    if (xRealIp) return netIp.normalizeIp(String(xRealIp).split(',')[0]);
 
     const xForwardedFor: string | undefined = req.headers['x-forwarded-for'];
     if (xForwardedFor) {
-        const ips: string[] = xForwardedFor.split(',').map((ip: string) => ip.trim()).filter(Boolean);
-        if (ips.length > 0) return ips[0];
+        const hops: string[] = String(xForwardedFor).split(',').map((ip: string) => netIp.normalizeIp(ip)).filter(Boolean);
+        if (hops.length > 0) return hops[hops.length - 1];
     }
 
-    if (req.ip && req.ip !== '::1' && req.ip !== '::ffff:127.0.0.1') {
-        return req.ip;
-    }
-
-    const remoteAddr: string | undefined = req.connection?.remoteAddress || req.socket?.remoteAddress;
-    if (remoteAddr) {
-        if (remoteAddr.startsWith('::ffff:')) {
-            return remoteAddr.substring(7);
-        }
-        return remoteAddr;
-    }
-
-    return 'unknown';
+    return socketIp;
 }
 
 interface LoginAttempt {

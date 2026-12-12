@@ -5,6 +5,9 @@ export {};
 const crypto = require('node:crypto');
 const store = require('../../models/store');
 const userStore = require('../../models/user-store');
+const netIp = require('../../services/net-ip');
+const securityPolicy = require('../../services/security-policy');
+const loginAudit = require('../../services/login-audit');
 const { normalizeAccountRef, resolveAccountId } = require('../../services/account-resolver');
 
 interface AuthInfo {
@@ -20,17 +23,29 @@ interface AuthenticatedRequest extends Request {
 }
 
 function getClientIp(req: Request): string {
+    // 取 TCP 层真实地址，作为是否采信转发头的依据。
+    // 直连暴露在公网时 X-Forwarded-For / X-Real-IP / CF-Connecting-IP 全部可由客户端伪造，
+    // 之前直接信任这些头会让审计日志里的 IP 变成任意值，也会让 IP 白名单形同虚设。
+    const socketIp = netIp.normalizeIp(
+        (req.socket && (req.socket as any).remoteAddress)
+        || (req as any).connection?.remoteAddress
+        || (req as any).socket?.address?.()?.address
+        || '',
+    );
+    if (!socketIp) return 'unknown';
+    if (!securityPolicy.isTrustedProxy(socketIp)) return socketIp;
+
     const cfIp = req.headers['cf-connecting-ip'];
-    if (cfIp) return String(cfIp).trim();
+    if (cfIp) return netIp.normalizeIp(String(cfIp).split(',')[0]);
     const realIp = req.headers['x-real-ip'];
-    if (realIp) return String(realIp).trim();
+    if (realIp) return netIp.normalizeIp(String(realIp).split(',')[0]);
     const forwarded = req.headers['x-forwarded-for'];
     if (forwarded) {
-        const first = String(forwarded).split(',').map(item => item.trim()).find(Boolean);
-        if (first) return first;
+        // 代理追加在最右侧，取最右侧一跳才是代理真实看到的来源
+        const hops = String(forwarded).split(',').map(item => netIp.normalizeIp(item)).filter(Boolean);
+        if (hops.length) return hops[hops.length - 1];
     }
-    const address = req.ip || (req as any).connection?.remoteAddress || req.socket?.remoteAddress;
-    return String(address || 'unknown').replace(/^::ffff:/, '');
+    return socketIp;
 }
 
 const issueToken = (): string => crypto.randomBytes(24).toString('hex');
@@ -44,6 +59,29 @@ function createAuthRequired(ctx: AdminContext) {
         }
         const session = userStore.getSession(token);
         if (session) {
+            // 管理员会话绑定登录 IP：token 被复制走也无法在另一条线路上继续用。
+            // 移动网络换 IP 属于正常现象，命中后只要求重新登录，不锁定账号。
+            if (session.role === 'admin' && securityPolicy.isAdminIpBindingEnabled()) {
+                const currentIp = getClientIp(req);
+                const boundIp = netIp.normalizeIp(session.ip || '');
+                if (boundIp && currentIp !== 'unknown' && boundIp !== currentIp) {
+                    loginAudit.recordLoginAudit({
+                        username: session.username,
+                        role: 'admin',
+                        ip: currentIp,
+                        action: 'session',
+                        result: 'failure',
+                        reason: `ip_changed bound=${boundIp}`,
+                        userAgent: String(req.headers['user-agent'] || ''),
+                    });
+                    res.status(401).json({
+                        ok: false,
+                        error: '登录来源 IP 已变更，请重新登录',
+                        errorType: 'ip_changed',
+                    });
+                    return;
+                }
+            }
             req.auth = {
                 userId: session.userId,
                 username: session.username,

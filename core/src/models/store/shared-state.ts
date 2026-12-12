@@ -49,6 +49,11 @@ const DEFAULT_LOGIN_SETTINGS: LoginSettings = {
     napCatSignature: '',
     qqCaptureEnabled: false,
     qqCaptureApiUrl: '',
+    announcementEnabled: false,
+    announcementContent: '',
+    qqGroupEnabled: false,
+    qqGroup: '',
+    qqGroupLink: '',
 };
 
 const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
@@ -631,6 +636,21 @@ function loadGlobalConfig(): void {
                     qqCaptureApiUrl: typeof data.loginSettings.qqCaptureApiUrl === 'string'
                         ? data.loginSettings.qqCaptureApiUrl.trim()
                         : DEFAULT_LOGIN_SETTINGS.qqCaptureApiUrl,
+                    announcementEnabled: typeof data.loginSettings.announcementEnabled === 'boolean'
+                        ? data.loginSettings.announcementEnabled
+                        : DEFAULT_LOGIN_SETTINGS.announcementEnabled,
+                    announcementContent: typeof data.loginSettings.announcementContent === 'string'
+                        ? data.loginSettings.announcementContent
+                        : DEFAULT_LOGIN_SETTINGS.announcementContent,
+                    qqGroupEnabled: typeof data.loginSettings.qqGroupEnabled === 'boolean'
+                        ? data.loginSettings.qqGroupEnabled
+                        : DEFAULT_LOGIN_SETTINGS.qqGroupEnabled,
+                    qqGroup: typeof data.loginSettings.qqGroup === 'string'
+                        ? data.loginSettings.qqGroup.trim()
+                        : DEFAULT_LOGIN_SETTINGS.qqGroup,
+                    qqGroupLink: typeof data.loginSettings.qqGroupLink === 'string'
+                        ? data.loginSettings.qqGroupLink.trim()
+                        : DEFAULT_LOGIN_SETTINGS.qqGroupLink,
                 };
             }
 

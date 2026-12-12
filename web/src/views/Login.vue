@@ -38,6 +38,81 @@ const freeClaimLoading = ref(false)
 const claimMessage = ref('')
 const claimFp = ref('')
 
+// 登录页公告与加群配置（由后台「登录设置」下发）
+const announcementEnabled = ref(false)
+const announcementContent = ref('')
+const announcementVisible = ref(false)
+const qqGroupEnabled = ref(false)
+const qqGroup = ref('')
+const qqGroupLink = ref('')
+const groupCopied = ref(false)
+
+const ANNOUNCEMENT_DISMISS_KEY = 'login_announcement_dismissed_date'
+
+function todayKey(): string {
+  const d = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+function checkAnnouncement() {
+  if (!announcementEnabled.value || !announcementContent.value.trim()) {
+    announcementVisible.value = false
+    return
+  }
+  let dismissed = ''
+  try { dismissed = localStorage.getItem(ANNOUNCEMENT_DISMISS_KEY) || '' } catch { dismissed = '' }
+  // 与参考实现一致：公告当天已读后不再弹出
+  if (dismissed === todayKey()) {
+    announcementVisible.value = false
+    return
+  }
+  announcementVisible.value = true
+}
+
+function closeAnnouncement() {
+  announcementVisible.value = false
+  try { localStorage.setItem(ANNOUNCEMENT_DISMISS_KEY, todayKey()) } catch { /* 隐私模式忽略 */ }
+}
+
+async function loadLoginPageConfig() {
+  try {
+    const res = await api.get('/api/login-page-config', { skipErrorToast: true } as any)
+    const data = res.data?.data
+    if (data) {
+      announcementEnabled.value = !!data.announcementEnabled
+      announcementContent.value = String(data.announcementContent || '')
+      qqGroupEnabled.value = !!data.qqGroupEnabled
+      qqGroup.value = String(data.qqGroup || '')
+      qqGroupLink.value = String(data.qqGroupLink || '')
+    }
+  }
+  catch {
+    // 配置加载失败时按默认关闭处理
+  }
+  checkAnnouncement()
+}
+
+async function copyGroup() {
+  const text = qqGroup.value
+  if (!text)
+    return
+  try {
+    await navigator.clipboard.writeText(text)
+  }
+  catch {
+    // 非 HTTPS 场景下 clipboard API 不可用，回退到临时 textarea
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    document.body.appendChild(textarea)
+    textarea.select()
+    document.execCommand('copy')
+    document.body.removeChild(textarea)
+  }
+  groupCopied.value = true
+  setTimeout(() => { groupCopied.value = false }, 1500)
+}
+
 function getClaimFp(): string {
   if (claimFp.value)
     return claimFp.value
@@ -301,11 +376,32 @@ async function fetchGameVersion() {
 onMounted(() => {
   fetchGameVersion()
   loadFreeClaimConfig()
+  loadLoginPageConfig()
 })
 </script>
 
 <template>
   <main class="login-container">
+    <!-- 登录页公告弹窗：由后台「登录设置」配置，当天已读后不再弹出 -->
+    <div
+      v-if="announcementVisible"
+      class="announcement-overlay"
+      role="dialog"
+      aria-modal="true"
+      @click.self="closeAnnouncement"
+    >
+      <div class="announcement-box">
+        <div class="announcement-title">
+          <span class="i-carbon-information" />
+          公告
+        </div>
+        <div class="announcement-content" v-html="announcementContent" />
+        <BaseButton variant="primary" block @click="closeAnnouncement">
+          知道了
+        </BaseButton>
+      </div>
+    </div>
+
     <section class="login-card">
       <header class="logo-area">
         <BrandMark class="logo-icon" :size="58" />
@@ -501,6 +597,36 @@ onMounted(() => {
           有效期由卡密天数决定，已有账号？<button type="button" class="link-btn" @click="switchMode('login')">直接登录</button>
         </p>
       </form>
+
+      <!-- 加群入口：由后台「登录设置」控制，显示群号与加群链接 -->
+      <div v-if="qqGroupEnabled" class="group-widget">
+        <div class="group-icon">
+          <span class="i-carbon-notification" />
+        </div>
+        <div class="group-info">
+          <div class="group-label">加入交流群</div>
+          <div v-if="qqGroup" class="group-main">
+            <span class="group-number">{{ qqGroup }}</span>
+            <button type="button" class="copy-btn" @click="copyGroup">
+              <span class="i-carbon-copy" />
+              {{ groupCopied ? '已复制' : '复制' }}
+            </button>
+          </div>
+          <div v-else class="group-main">
+            请在后台「登录设置」中配置群号
+          </div>
+        </div>
+        <a
+          v-if="qqGroupLink"
+          :href="qqGroupLink"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="group-join"
+        >
+          <span class="i-carbon-arrow-right" />
+          加群
+        </a>
+      </div>
 
       <footer class="card-footer">
         <div class="footer-info">
@@ -781,6 +907,160 @@ onMounted(() => {
 .github-link:hover {
   color: var(--ui-primary);
   background: var(--ui-primary-soft);
+}
+
+/* ==================== 公告弹窗 ==================== */
+.announcement-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(10, 12, 10, 0.55);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+.announcement-box {
+  width: min(520px, 100%);
+  padding: 26px;
+  border: 1px solid var(--ui-border);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--ui-bg) 90%, transparent);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.28);
+  -webkit-backdrop-filter: blur(24px) saturate(135%);
+  backdrop-filter: blur(24px) saturate(135%);
+}
+
+.announcement-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  color: var(--ui-primary);
+  font-size: 15px;
+  font-weight: var(--fw-700);
+}
+
+.announcement-content {
+  min-height: 60px;
+  max-height: 55vh;
+  overflow-y: auto;
+  color: var(--ui-ink);
+  font-size: 14px;
+  line-height: 1.7;
+  word-break: break-word;
+}
+
+.announcement-content :deep(h1),
+.announcement-content :deep(h2),
+.announcement-content :deep(h3),
+.announcement-content :deep(h4) {
+  margin: 0 0 10px;
+  font-size: 16px;
+  font-weight: var(--fw-700);
+}
+
+.announcement-content :deep(p) {
+  margin: 0 0 10px;
+}
+
+.announcement-content :deep(ul),
+.announcement-content :deep(ol) {
+  margin: 0 0 10px;
+  padding-left: 20px;
+}
+
+.announcement-content :deep(a) {
+  color: var(--ui-primary);
+}
+
+/* ==================== 加群入口 ==================== */
+.group-widget {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 18px;
+  padding: 12px 14px;
+  border: 1px solid var(--ui-border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ui-primary) 8%, var(--ui-surface-strong) 40%, transparent);
+}
+
+.group-icon {
+  display: grid;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 10px;
+  color: var(--ui-primary);
+  font-size: 18px;
+  background: var(--ui-primary-soft);
+}
+
+.group-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.group-label {
+  color: var(--ui-muted);
+  font-size: 11px;
+  font-weight: var(--fw-600);
+}
+
+.group-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+  color: var(--ui-ink);
+  font-size: 14px;
+  font-weight: var(--fw-600);
+}
+
+.group-number {
+  letter-spacing: 0.5px;
+}
+
+.copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--ui-primary) 40%, var(--ui-border));
+  border-radius: 8px;
+  color: var(--ui-primary);
+  font-size: 11px;
+  font-weight: var(--fw-600);
+  background: transparent;
+  cursor: pointer;
+}
+
+.copy-btn:hover {
+  border-color: var(--ui-primary);
+}
+
+.group-join {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 14px;
+  border: 1px solid var(--ui-primary);
+  border-radius: 10px;
+  color: #fff;
+  font-size: 12px;
+  font-weight: var(--fw-600);
+  text-decoration: none;
+  background: var(--ui-primary);
+}
+
+.group-join:hover {
+  opacity: 0.85;
 }
 
 @media (max-width: 480px) {

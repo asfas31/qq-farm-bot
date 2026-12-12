@@ -138,6 +138,11 @@ function normalizeLoginSettings(input: unknown): LoginSettings {
         qqCaptureApiUrl: typeof src.qqCaptureApiUrl === 'string'
             ? src.qqCaptureApiUrl.trim().replace(/\/+$/, '')
             : DEFAULT_LOGIN_SETTINGS.qqCaptureApiUrl,
+        announcementEnabled: typeof src.announcementEnabled === 'boolean' ? src.announcementEnabled : DEFAULT_LOGIN_SETTINGS.announcementEnabled,
+        announcementContent: typeof src.announcementContent === 'string' ? src.announcementContent : DEFAULT_LOGIN_SETTINGS.announcementContent,
+        qqGroupEnabled: typeof src.qqGroupEnabled === 'boolean' ? src.qqGroupEnabled : DEFAULT_LOGIN_SETTINGS.qqGroupEnabled,
+        qqGroup: typeof src.qqGroup === 'string' ? src.qqGroup.trim() : DEFAULT_LOGIN_SETTINGS.qqGroup,
+        qqGroupLink: typeof src.qqGroupLink === 'string' ? src.qqGroupLink.trim() : DEFAULT_LOGIN_SETTINGS.qqGroupLink,
     };
 }
 

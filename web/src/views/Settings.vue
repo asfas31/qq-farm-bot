@@ -1634,6 +1634,11 @@ const localLoginSettings = ref({
   napCatSignature: '',
   qqCaptureEnabled: false,
   qqCaptureApiUrl: '',
+  announcementEnabled: false,
+  announcementContent: '',
+  qqGroupEnabled: false,
+  qqGroup: '',
+  qqGroupLink: '',
 })
 const devicePresets = ref<any[]>([])
 const selectedPresetId = ref('')
@@ -1670,6 +1675,11 @@ function normalizeLoginSettings(source: any) {
     napCatSignature: typeof source?.napCatSignature === 'string' ? source.napCatSignature.trim() : '',
     qqCaptureEnabled: source?.qqCaptureEnabled === true,
     qqCaptureApiUrl: typeof source?.qqCaptureApiUrl === 'string' ? source.qqCaptureApiUrl.trim().replace(/\/+$/, '') : '',
+    announcementEnabled: typeof source?.announcementEnabled === 'boolean' ? source.announcementEnabled : false,
+    announcementContent: typeof source?.announcementContent === 'string' ? source.announcementContent : '',
+    qqGroupEnabled: typeof source?.qqGroupEnabled === 'boolean' ? source.qqGroupEnabled : false,
+    qqGroup: typeof source?.qqGroup === 'string' ? source.qqGroup.trim() : '',
+    qqGroupLink: typeof source?.qqGroupLink === 'string' ? source.qqGroupLink.trim() : '',
   }
 }
 
@@ -3081,6 +3091,47 @@ onBeforeUnmount(() => {
                     type="text"
                     placeholder="http://127.0.0.1:8080"
                   />
+                </div>
+
+                <div class="mt-4 border border-gray-200 rounded-lg bg-gray-50/70 p-4 dark:border-gray-700 dark:bg-gray-900/30">
+                  <div class="mb-3">
+                    <BaseSwitch v-model="localLoginSettings.announcementEnabled" label="开启登录页公告弹窗" />
+                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                      开启后登录页会在当天首次访问时弹出公告，内容支持 HTML，当天已读后不再弹出。
+                    </p>
+                  </div>
+                  <label class="mb-1.5 block text-sm text-gray-700 font-medium dark:text-gray-300">
+                    公告内容（支持 HTML）
+                  </label>
+                  <textarea
+                    v-model="localLoginSettings.announcementContent"
+                    rows="5"
+                    class="w-full resize-y rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 outline-none transition-colors focus:border-primary dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
+                    placeholder="例如：&lt;h3&gt;重要通知&lt;/h3&gt;&lt;p&gt;今日服务器维护...&lt;/p&gt;"
+                  />
+                </div>
+
+                <div class="mt-4 border border-gray-200 rounded-lg bg-gray-50/70 p-4 dark:border-gray-700 dark:bg-gray-900/30">
+                  <div class="mb-3">
+                    <BaseSwitch v-model="localLoginSettings.qqGroupEnabled" label="开启登录页加群入口" />
+                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                      在登录页展示交流群号与加群链接，访客可直接复制群号或点击加群。
+                    </p>
+                  </div>
+                  <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <BaseInput
+                      v-model="localLoginSettings.qqGroup"
+                      label="群号"
+                      type="text"
+                      placeholder="例如：1121243020"
+                    />
+                    <BaseInput
+                      v-model="localLoginSettings.qqGroupLink"
+                      label="加群链接"
+                      type="text"
+                      placeholder="https://qm.qq.com/q/xxx"
+                    />
+                  </div>
                 </div>
 
                 <div class="mt-3 flex justify-end border-t pt-3 dark:border-gray-700">

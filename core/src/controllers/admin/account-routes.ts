@@ -717,9 +717,39 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
                     napCatSignature: body.napCatSignature,
                     qqCaptureEnabled: body.qqCaptureEnabled,
                     qqCaptureApiUrl: body.qqCaptureApiUrl,
+                    announcementEnabled: body.announcementEnabled,
+                    announcementContent: body.announcementContent,
+                    qqGroupEnabled: body.qqGroupEnabled,
+                    qqGroup: body.qqGroup,
+                    qqGroupLink: body.qqGroupLink,
                 })
                 : { wechatQrLogin: true, qqQrLogin: false, napCatEndpoint: '', napCatSignature: '' };
             res.json({ ok: true, data: loginSettings });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+
+    // API: 登录页公共配置（无需登录，供 Login 页展示公告弹窗与加群入口）
+    app.get('/api/login-page-config', (_req: Request, res: Response) => {
+        try {
+            const loginSettings = store.getLoginSettings
+                ? store.getLoginSettings()
+                : { wechatQrLogin: true, qqQrLogin: false, napCatEndpoint: '', napCatSignature: '' };
+            // 公告与加群配置对未登录访客可见，NapCat / 抓包凭据不对外暴露。
+            res.json({
+                ok: true,
+                data: {
+                    wechatQrLogin: loginSettings.wechatQrLogin !== false,
+                    qqQrLogin: loginSettings.qqQrLogin === true,
+                    qqCaptureEnabled: loginSettings.qqCaptureEnabled === true,
+                    announcementEnabled: loginSettings.announcementEnabled === true,
+                    announcementContent: String(loginSettings.announcementContent || ''),
+                    qqGroupEnabled: loginSettings.qqGroupEnabled === true,
+                    qqGroup: String(loginSettings.qqGroup || ''),
+                    qqGroupLink: String(loginSettings.qqGroupLink || ''),
+                },
+            });
         } catch (e: any) {
             handleApiError(res, e);
         }

@@ -207,7 +207,7 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
     app.use('/api', (req: Request, res: Response, next: any) => {
         if (req.path === '/login' || req.path === '/register' || req.path === '/game-version'
             || req.path === '/free-claim' || req.path === '/free-claim/config'
-            || req.path === '/free-claim/challenge') return next();
+            || req.path === '/free-claim/challenge' || req.path === '/login-page-config') return next();
         return authRequired(req, res, next);
     });
 

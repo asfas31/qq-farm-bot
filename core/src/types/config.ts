@@ -191,6 +191,11 @@ export interface LoginSettings {
   /** QQ 自动抓包登录开关，接口地址指向 qq-capture 网关 */
   qqCaptureEnabled: boolean;
   qqCaptureApiUrl: string;
+  announcementEnabled: boolean;
+  announcementContent: string;
+  qqGroupEnabled: boolean;
+  qqGroup: string;
+  qqGroupLink: string;
 }
 
 export interface DeviceInfo {

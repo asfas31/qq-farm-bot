@@ -402,6 +402,17 @@ onMounted(() => {
       </div>
     </div>
 
+    <!-- 顶部公告栏：由后台「登录设置」配置，公告开启且有内容时常驻展示 -->
+    <div
+      v-if="announcementEnabled && announcementContent.trim()"
+      class="announcement-bar"
+    >
+      <div class="announcement-bar__icon">
+        <span class="i-carbon-information" />
+      </div>
+      <div class="announcement-bar__content" v-html="announcementContent" />
+    </div>
+
     <section class="login-card">
       <header class="logo-area">
         <BrandMark class="logo-icon" :size="58" />
@@ -650,7 +661,7 @@ onMounted(() => {
   min-height: 100dvh;
   place-items: center;
   overflow: hidden;
-  padding: 28px 18px;
+  padding: 14px 18px;
   color: var(--ui-ink);
   background-color: var(--ui-bg);
   background-image:
@@ -672,7 +683,7 @@ onMounted(() => {
   position: relative;
   z-index: 1;
   width: min(430px, 100%);
-  padding: 30px;
+  padding: 20px;
   border: 1px solid var(--ui-border);
   border-radius: 18px;
   background: color-mix(in srgb, var(--ui-bg) 82%, transparent);
@@ -687,7 +698,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 14px;
-  padding-bottom: 24px;
+  padding-bottom: 14px;
   border-bottom: 1px solid var(--ui-border);
 }
 
@@ -751,8 +762,8 @@ onMounted(() => {
 .form-area {
   display: flex;
   flex-direction: column;
-  gap: 17px;
-  padding-top: 20px;
+  gap: 14px;
+  padding-top: 14px;
 }
 
 .form-group {
@@ -776,7 +787,7 @@ onMounted(() => {
 }
 
 .login-card :deep(.base-input) {
-  height: 42px;
+  height: 40px;
   border-color: var(--ui-border);
   border-radius: 10px;
   color: var(--ui-ink);
@@ -881,8 +892,8 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 22px;
-  padding-top: 17px;
+  margin-top: 14px;
+  padding-top: 12px;
   border-top: 1px solid var(--ui-border);
   color: var(--ui-subtle);
   font-size: 10px;
@@ -907,6 +918,68 @@ onMounted(() => {
 .github-link:hover {
   color: var(--ui-primary);
   background: var(--ui-primary-soft);
+}
+
+/* ==================== 顶部公告栏 ==================== */
+.announcement-bar {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: min(430px, 100%);
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--ui-primary) 35%, var(--ui-border));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--ui-primary) 9%, var(--ui-bg) 70%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(135%);
+  backdrop-filter: blur(16px) saturate(135%);
+}
+
+.announcement-bar__icon {
+  display: grid;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  place-items: center;
+  color: var(--ui-primary);
+  font-size: 14px;
+}
+
+.announcement-bar__content {
+  flex: 1;
+  min-width: 0;
+  max-height: 130px;
+  overflow-y: auto;
+  color: var(--ui-ink);
+  font-size: 13px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.announcement-bar__content :deep(h1),
+.announcement-bar__content :deep(h2),
+.announcement-bar__content :deep(h3),
+.announcement-bar__content :deep(h4) {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: var(--fw-700);
+}
+
+.announcement-bar__content :deep(p) {
+  margin: 0 0 6px;
+}
+
+.announcement-bar__content :deep(ul),
+.announcement-bar__content :deep(ol) {
+  margin: 0 0 6px;
+  padding-left: 18px;
+}
+
+.announcement-bar__content :deep(a) {
+  color: var(--ui-primary);
 }
 
 /* ==================== 公告弹窗 ==================== */

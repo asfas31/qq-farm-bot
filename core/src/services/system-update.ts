@@ -145,6 +145,10 @@ const GIT_MIRROR_PREFIXES = ['https://ghproxy.net/', 'https://gh-proxy.com/'];
 export function buildNetworkGitArgs(args: string[], remote: string | undefined, originUrl: string, mirror: string): string[] {
     if (!mirror || !remote || !/^https?:\/\//.test(originUrl))
         return args;
+    // origin 已经是镜像地址时不要再拼一层：那会变成 gh-proxy → ghproxy → github，
+    // 上游会当成不存在的仓库直接 404（实测 "repository ... not found"）。
+    if (GIT_MIRROR_PREFIXES.some(prefix => originUrl.startsWith(prefix)))
+        return args;
     const mapped = args.map(arg => arg === remote ? `${mirror}${originUrl}` : arg);
     if (args.includes('fetch')) {
         mapped.push(`+refs/heads/*:refs/remotes/${remote}/*`);

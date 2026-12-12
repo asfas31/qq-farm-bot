@@ -149,6 +149,28 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
                     }, { accountId: newId });
                 }
             }
+            // 微信扫码产生的长凭据只在后端交接（前端拿到的只有一次性 Code）；
+            // 绑定成功后该账号支持被踢自动连回，失败不阻断添加账号。
+            const savedAccountId = isUpdate ? String(payload.id) : String((data.accounts.at(-1) || {}).id || '');
+            let wxAutoReconnectReady = false;
+            if (savedAccountId && typeof payload.code === 'string' && payload.code) {
+                try {
+                    const { bindWxCredentialFromCode } = require('../../services/wx-login/credential-binding');
+                    const credentialStatus = bindWxCredentialFromCode(savedAccountId, payload.code, payload);
+                    if (credentialStatus && typeof (ctx.provider as any).onWxCredentialBound === 'function') {
+                        (ctx.provider as any).onWxCredentialBound(savedAccountId, credentialStatus);
+                        wxAutoReconnectReady = true;
+                        if (ctx.provider.addAccountLog) {
+                            ctx.provider.addAccountLog('wx_credential_bound', `账号 ${payload.name || savedAccountId} 已启用微信被踢自动连回`, savedAccountId, payload.name || '');
+                        }
+                    }
+                }
+                catch (e: any) {
+                    if (ctx.provider.addAccountLog) {
+                        ctx.provider.addAccountLog('wx_credential_bind_failed', `微信自动连回凭据保存失败，请重新扫码: ${e?.message || String(e)}`, savedAccountId, payload.name || '');
+                    }
+                }
+            }
             if (ctx.provider.addAccountLog) {
                 const accountId = isUpdate ? String(payload.id) : String((data.accounts.at(-1) || {}).id || '');
                 const accountName = payload.name || '';
@@ -172,7 +194,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
                 // 如果是更新，且之前在运行，且不是仅修改备注，则重启
                 await ctx.provider.restartAccount(payload.id);
             }
-            res.json({ ok: true, data });
+            res.json({ ok: true, data, wxAutoReconnectReady });
         } catch (e: any) {
             handleApiError(res, e);
         }

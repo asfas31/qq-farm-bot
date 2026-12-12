@@ -4,6 +4,7 @@ import { isPushChannelConfigured, parseQQBotTarget, readPushChannels, singlePush
 export {};
 
 const { DEFAULT_CLIENT_VERSION, DEFAULT_WX_CLIENT_VERSION, DEFAULT_TIME_ZONE, normalizeTimeZone, resolveClientVersionUpdatedAt } = require('../../config/config');
+const { normalizeWxKickoutRelogin } = require('../../services/wx-login/reconnect-config');
 
 const sharedState = require('./shared-state');
 
@@ -143,6 +144,7 @@ function normalizeLoginSettings(input: unknown): LoginSettings {
         qqGroupEnabled: typeof src.qqGroupEnabled === 'boolean' ? src.qqGroupEnabled : DEFAULT_LOGIN_SETTINGS.qqGroupEnabled,
         qqGroup: typeof src.qqGroup === 'string' ? src.qqGroup.trim() : DEFAULT_LOGIN_SETTINGS.qqGroup,
         qqGroupLink: typeof src.qqGroupLink === 'string' ? src.qqGroupLink.trim() : DEFAULT_LOGIN_SETTINGS.qqGroupLink,
+        wxKickoutRelogin: normalizeWxKickoutRelogin(src.wxKickoutRelogin),
     };
 }
 

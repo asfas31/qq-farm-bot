@@ -54,6 +54,12 @@ const DEFAULT_LOGIN_SETTINGS: LoginSettings = {
     qqGroupEnabled: false,
     qqGroup: '',
     qqGroupLink: '',
+    wxKickoutRelogin: {
+        enabled: true,
+        delayMinutes: 0,
+        dailyLimit: 0,
+        validUntil: '',
+    },
 };
 
 const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
@@ -651,6 +657,7 @@ function loadGlobalConfig(): void {
                     qqGroupLink: typeof data.loginSettings.qqGroupLink === 'string'
                         ? data.loginSettings.qqGroupLink.trim()
                         : DEFAULT_LOGIN_SETTINGS.qqGroupLink,
+                    wxKickoutRelogin: data.loginSettings.wxKickoutRelogin || DEFAULT_LOGIN_SETTINGS.wxKickoutRelogin,
                 };
             }
 

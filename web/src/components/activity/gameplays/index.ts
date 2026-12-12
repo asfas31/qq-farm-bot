@@ -19,6 +19,7 @@ const gameplayModules: Record<ActivityGameplayKey, ActivityGameplayModule> = {
   charity: charityGameplay,
   weather: weatherGameplay,
   yishuhuanfu: { key: 'yishuhuanfu', defaultTab: 'yishuhuanfu', tabs: ['yishuhuanfu'] },
+  chuanshu: { key: 'chuanshu', defaultTab: 'chuanshu', tabs: ['chuanshu'] },
 }
 
 function inferGameplayKey(activity: ActivityDirectoryItemDto): ActivityGameplayKey | null {
@@ -26,6 +27,10 @@ function inferGameplayKey(activity: ActivityDirectoryItemDto): ActivityGameplayK
     || activity.activityIds.some(id => ['2026111707', '2026111708', '2026111709'].includes(id))
     || activity.name.includes('以薯换福'))
     return 'yishuhuanfu'
+  if (activity.detailTarget === 'chuanshu' || activity.gameplayKey === 'chuanshu'
+    || activity.activityIds.some(id => ['2026122500', '2026122501'].includes(id))
+    || activity.name.includes('川蜀纪行'))
+    return 'chuanshu'
   if (activity.detailTarget === 'wish' || activity.detailTarget === 'happy')
     return activity.detailTarget
   if (activity.gameplayKey)

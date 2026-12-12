@@ -36,6 +36,9 @@ const wxStatus = ref('')
 const wxError = ref('')
 const wxLoading = ref(false)
 const wxQrUrl = ref('')
+// 扫码渠道：多渠道（应用宝 / 手游助手 / 雷电等），未选择时跟随服务端默认
+const wxChannels = ref<Array<{ id: string, label: string, description: string, available: boolean }>>([])
+const wxChannel = ref('')
 let wxPollTimer: ReturnType<typeof setTimeout> | undefined
 let wxQrObjectUrl = ''
 let wxFlowVersion = 0
@@ -313,6 +316,23 @@ function isWxFlowActive(taskId: string, flowVersion: number) {
   return flowVersion === wxFlowVersion && taskId === wxTaskId.value
 }
 
+// 读取可用扫码渠道：渠道停用时下拉自动过滤，避免选到必然失败的渠道
+async function loadWxChannels() {
+  try {
+    const response = await api.get('/api/wx-login/channels', { skipErrorToast: true } as any)
+    const channels = response.data?.data?.channels
+    if (Array.isArray(channels)) {
+      wxChannels.value = channels.filter(item => item.available !== false)
+      const stillValid = wxChannels.value.some(item => item.id === wxChannel.value)
+      if (!stillValid)
+        wxChannel.value = wxChannels.value[0]?.id || ''
+    }
+  }
+  catch {
+    wxChannels.value = []
+  }
+}
+
 async function getWxCodeAndAdd(taskId: string, flowVersion: number) {
   if (!isWxFlowActive(taskId, flowVersion))
     return
@@ -417,7 +437,13 @@ async function startWxLogin() {
   const flowVersion = wxFlowVersion
   wxLoading.value = true
   try {
-    const response = await api.post('/api/wx-login/tasks', { app_id: 'wx5306c5978fdb76e4' })
+    // 渠道未读取过时先拉一次列表，未选择则跟随服务端默认渠道
+    if (!wxChannels.value.length)
+      await loadWxChannels()
+    const channelPayload: Record<string, string> = {}
+    if (wxChannel.value)
+      channelPayload.channel = wxChannel.value
+    const response = await api.post('/api/wx-login/tasks', { app_id: 'wx5306c5978fdb76e4', ...channelPayload })
     const task = response.data?.data
     const taskId = String(task?.task_id || '')
     if (!taskId)
@@ -873,6 +899,19 @@ onBeforeUnmount(() => {
             class="farm-input"
           />
           <div class="min-h-64 flex flex-col items-center justify-center gap-3">
+            <div v-if="wxChannels.length > 1" class="flex items-center gap-2 text-sm">
+              <span class="opacity-70">扫码渠道</span>
+              <select
+                v-model="wxChannel"
+                class="rounded-md border border-[color:var(--ui-border)] bg-[color:var(--ui-surface-solid)] px-2 py-1 text-sm"
+                :disabled="wxLoading"
+                @change="wxChannel && startWxLogin()"
+              >
+                <option v-for="item in wxChannels" :key="item.id" :value="item.id">
+                  {{ item.label }}
+                </option>
+              </select>
+            </div>
             <div v-if="wxQrUrl" class="bg-white p-2">
               <img :src="wxQrUrl" alt="微信登录二维码" class="h-52 w-52">
             </div>

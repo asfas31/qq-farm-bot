@@ -56,6 +56,10 @@ const wxStatus = ref('')
 const wxError = ref('')
 const wxQrUrl = ref('')
 const wxLoading = ref(false)
+// 扫码渠道：支持应用宝 / 手游助手 / 雷电等多渠道，未选择时跟随服务端默认
+const wxChannels = ref<Array<{ id: string, label: string, description: string, available: boolean }>>([])
+const wxChannel = ref('')
+const wxActiveChannelLabel = ref('')
 let wxFlowVersion = 0
 let wxQrObjectUrl = ''
 let wxPollTimer: ReturnType<typeof setTimeout> | undefined
@@ -418,6 +422,24 @@ function resetWxLogin() {
   wxQrUrl.value = ''
   wxLoading.value = false
   wxQrVisible.value = false
+  wxActiveChannelLabel.value = ''
+}
+
+// 读取可用扫码渠道：渠道停用时下拉自动过滤，避免用户选到必然失败的渠道
+async function loadWxChannels() {
+  try {
+    const response = await api.get('/api/wx-login/channels', { skipErrorToast: true } as any)
+    const channels = response.data?.data?.channels
+    if (Array.isArray(channels)) {
+      wxChannels.value = channels.filter(item => item.available !== false)
+      const stillValid = wxChannels.value.some(item => item.id === wxChannel.value)
+      if (!stillValid)
+        wxChannel.value = wxChannels.value[0]?.id || ''
+    }
+  }
+  catch {
+    wxChannels.value = []
+  }
 }
 
 // 流程版本号：新任务开始时递增，旧任务的轮询回调据此作废，避免串台
@@ -543,7 +565,13 @@ async function startWxLogin() {
   wxQrVisible.value = true
   wxLoading.value = true
   try {
-    const response = await api.post('/api/wx-login/tasks', { app_id: 'wx5306c5978fdb76e4' })
+    // 渠道未读取过时先拉一次列表，未选择则跟随服务端默认渠道
+    if (!wxChannels.value.length)
+      await loadWxChannels()
+    const channelPayload: Record<string, string> = {}
+    if (wxChannel.value)
+      channelPayload.channel = wxChannel.value
+    const response = await api.post('/api/wx-login/tasks', { app_id: 'wx5306c5978fdb76e4', ...channelPayload })
     const task = response.data?.data
     const taskId = String(task?.task_id || '')
     if (!taskId)
@@ -553,6 +581,7 @@ async function startWxLogin() {
       return
     }
     wxTaskId.value = taskId
+    wxActiveChannelLabel.value = String(task?.channel_label || '')
     const qrResponse = await api.get(task.qr_url, { responseType: 'blob' })
     if (!isWxFlowActive(taskId, flowVersion))
       return
@@ -713,6 +742,20 @@ onMounted(() => {
           </button>
 
           <div v-if="wxQrVisible" class="wx-qr-panel">
+            <div v-if="wxChannels.length > 1" class="wx-qr-channels">
+              <label class="wx-qr-channel-label" for="wx-channel">扫码渠道</label>
+              <select
+                id="wx-channel"
+                v-model="wxChannel"
+                class="wx-qr-channel-select"
+                :disabled="wxLoading"
+                @change="wxChannel && startWxLogin()"
+              >
+                <option v-for="item in wxChannels" :key="item.id" :value="item.id">
+                  {{ item.label }}
+                </option>
+              </select>
+            </div>
             <div class="wx-qr-wrap">
               <img
                 v-if="wxQrUrl"
@@ -1159,6 +1202,32 @@ onMounted(() => {
   border: 1px solid var(--ui-border);
   border-radius: 12px;
   background: color-mix(in srgb, var(--ui-surface-strong) 55%, transparent);
+}
+
+.wx-qr-channels {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wx-qr-channel-label {
+  color: var(--ui-muted);
+  font-size: 11.5px;
+}
+
+.wx-qr-channel-select {
+  padding: 4px 10px;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  color: var(--ui-ink);
+  font-size: 12px;
+  background: var(--ui-surface-solid);
+  cursor: pointer;
+}
+
+.wx-qr-channel-select:focus-visible {
+  outline: 2px solid var(--ui-primary);
+  outline-offset: 1px;
 }
 
 .wx-qr-wrap {

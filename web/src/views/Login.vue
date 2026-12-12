@@ -661,7 +661,7 @@ onMounted(() => {
   min-height: 100dvh;
   place-items: center;
   overflow: hidden;
-  padding: 14px 18px;
+  padding: 10px 16px;
   color: var(--ui-ink);
   background-color: var(--ui-bg);
   background-image:
@@ -672,9 +672,9 @@ onMounted(() => {
 
 .login-container::before {
   position: absolute;
-  inset: 8% 7%;
+  inset: 5% 6%;
   border: 1px solid rgba(67, 141, 99, 0.08);
-  border-radius: 36px;
+  border-radius: 30px;
   background: color-mix(in srgb, var(--ui-surface-strong) 22%, transparent);
   content: '';
 }
@@ -682,13 +682,13 @@ onMounted(() => {
 .login-card {
   position: relative;
   z-index: 1;
-  width: min(430px, 100%);
-  padding: 20px;
+  width: min(420px, 100%);
+  padding: 16px;
   border: 1px solid var(--ui-border);
-  border-radius: 18px;
+  border-radius: 16px;
   background: color-mix(in srgb, var(--ui-bg) 82%, transparent);
   box-shadow:
-    0 28px 76px rgba(55, 75, 61, 0.16),
+    0 22px 60px rgba(55, 75, 61, 0.16),
     inset 0 1px 0 var(--glass-highlight);
   -webkit-backdrop-filter: blur(24px) saturate(135%);
   backdrop-filter: blur(24px) saturate(135%);
@@ -697,14 +697,14 @@ onMounted(() => {
 .logo-area {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding-bottom: 14px;
+  gap: 12px;
+  padding-bottom: 10px;
   border-bottom: 1px solid var(--ui-border);
 }
 
 .logo-icon {
   flex: none;
-  filter: drop-shadow(0 8px 18px rgba(45, 122, 83, 0.24));
+  filter: drop-shadow(0 6px 14px rgba(45, 122, 83, 0.24));
 }
 
 .logo-kicker {
@@ -715,13 +715,13 @@ onMounted(() => {
 
 .logo-title {
   margin: 2px 0 0;
-  font-size: 22px;
+  font-size: 20px;
   line-height: 1.2;
   letter-spacing: 0;
 }
 
 .logo-subtitle {
-  margin: 5px 0 0;
+  margin: 4px 0 0;
   color: var(--ui-muted);
   font-size: 12px;
 }
@@ -730,7 +730,7 @@ onMounted(() => {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 6px;
-  margin-top: 18px;
+  margin-top: 12px;
   padding: 4px;
   border: 1px solid var(--ui-border);
   border-radius: 10px;
@@ -738,7 +738,7 @@ onMounted(() => {
 }
 
 .mode-tab {
-  height: 34px;
+  height: 32px;
   border: none;
   border-radius: 8px;
   color: var(--ui-muted);
@@ -762,15 +762,15 @@ onMounted(() => {
 .form-area {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding-top: 14px;
+  gap: 12px;
+  padding-top: 10px;
 }
 
 .form-group {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 7px;
+  gap: 6px;
 }
 
 .form-label {
@@ -787,7 +787,7 @@ onMounted(() => {
 }
 
 .login-card :deep(.base-input) {
-  height: 40px;
+  height: 38px;
   border-color: var(--ui-border);
   border-radius: 10px;
   color: var(--ui-ink);
@@ -868,7 +868,7 @@ onMounted(() => {
 }
 
 .submit-btn {
-  margin-top: 2px;
+  margin-top: 0;
 }
 
 .mode-hint {
@@ -892,8 +892,8 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 14px;
-  padding-top: 12px;
+  margin-top: 10px;
+  padding-top: 10px;
   border-top: 1px solid var(--ui-border);
   color: var(--ui-subtle);
   font-size: 10px;
@@ -907,8 +907,8 @@ onMounted(() => {
 
 .github-link {
   display: grid;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   place-items: center;
   border-radius: 8px;
   color: var(--ui-muted);
@@ -1061,9 +1061,9 @@ onMounted(() => {
 .group-widget {
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin-top: 18px;
-  padding: 12px 14px;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 10px 12px;
   border: 1px solid var(--ui-border);
   border-radius: 12px;
   background: color-mix(in srgb, var(--ui-primary) 8%, var(--ui-surface-strong) 40%, transparent);
@@ -1072,12 +1072,12 @@ onMounted(() => {
 .group-icon {
   display: grid;
   flex: none;
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   place-items: center;
-  border-radius: 10px;
+  border-radius: 9px;
   color: var(--ui-primary);
-  font-size: 18px;
+  font-size: 16px;
   background: var(--ui-primary-soft);
 }
 
@@ -1146,7 +1146,7 @@ onMounted(() => {
 @media (max-width: 480px) {
   .login-container {
     align-items: center;
-    padding: 16px 12px;
+    padding: 10px 12px;
   }
 
   .login-container::before {
@@ -1155,13 +1155,8 @@ onMounted(() => {
   }
 
   .login-card {
-    padding: 24px 20px;
+    padding: 16px 14px;
     border-radius: 16px;
-  }
-
-  .logo-icon {
-    width: 52px;
-    height: 52px;
   }
 
   .logo-title {

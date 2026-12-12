@@ -111,6 +111,19 @@ const displayActivities = computed<ActivityDirectoryItemDto[]>(() => {
       detailTarget: 'weather',
     })
   }
+  // 川蜀纪行卡片不依赖服务端是否下发窗口：时间已由协议与界面文案核对，卡片始终登记并按时间置灰。
+  if (props.space === 'farm') {
+    appendDetailEntry({
+      id: '2026122501',
+      activityIds: ['2026122500', '2026122501'],
+      name: '川蜀纪行',
+      startTime: 1796954400,
+      endTime: 1799510399,
+      gameplayKey: 'chuanshu',
+      gameplayTargets: ['chuanshu'],
+      detailTarget: 'chuanshu',
+    })
+  }
 
   const statusRank: Record<ActivityStatus, number> = { active: 0, upcoming: 1, ended: 2 }
   return entries.sort((left, right) => {
@@ -279,6 +292,8 @@ function activityIconSrc(activity: ActivityDirectoryItemDto) {
     return '/activity-assets/milk-tea/logo.png'
   if (activity.gameplayKey === 'wish' || activity.gameplayKey === 'happy')
     return `/activity-assets/autumn/${activity.gameplayKey}.png`
+  if (activity.gameplayKey === 'chuanshu')
+    return '/activity-assets/chuanshu/icon/icon_petTravel_cardChip.png'
   return ''
 }
 const shortDateFormatter = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit' })

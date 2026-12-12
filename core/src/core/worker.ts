@@ -24,6 +24,7 @@ const { refreshActivityWindows } = require('../services/activity-windows');
 const { createSolarCalendarAutomation, isSolarCalendarAutomationEnabled, SOLAR_CALENDAR_CHECK_INTERVAL_MS } = require('../services/solar-calendar-auto');
 const { startMugeTimer } = require('../services/muge-auto');
 const { startYishuTimer } = require('../services/yishuhuanfu-auto');
+const { startTravelTimer } = require('../services/travel-auto');
 const { resetSessionGains, recordOperation, initStatsWithPersistence, saveStats, setOperationEventReporter } = require('../services/stats');
 const { initStatusBar, setStatusPlatform, statusData } = require('../services/status');
 const { setRecordGoldExpHook } = require('../services/status');
@@ -522,6 +523,7 @@ function startBusinessLoops(): void {
     startSolarCalendarTimer();
     startMugeTimer(workerScheduler, () => loginReady);
     startYishuTimer(workerScheduler, () => loginReady);
+    startTravelTimer(workerScheduler, () => loginReady);
 }
 
 function runMysteryShopTick(): Promise<void> {
@@ -677,6 +679,7 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {
             startSolarCalendarTimer();
             startMugeTimer(workerScheduler, () => loginReady);
             startYishuTimer(workerScheduler, () => loginReady);
+            startTravelTimer(workerScheduler, () => loginReady);
         }
     }
 

@@ -67,6 +67,17 @@ export interface AutomationConfig extends RanchAutomationConfig {
   yishu_scan_interval_minutes: number;
   /** 背包蜜薯达到该数量才进入比价卖薯。 */
   yishu_sell_min_count: number;
+  /** 川蜀纪行 · 宠物旅行：限时活动写动作，主开关默认关；子开关开启主开关后生效。 */
+  travel_auto_enabled: boolean;
+  travel_auto_claim_letter: boolean;
+  travel_auto_claim_settle: boolean;
+  travel_auto_claim_pass: boolean;
+  travel_auto_start_trip: boolean;
+  travel_auto_buy_food: boolean;
+  travel_auto_buy_allow_gold: boolean;
+  travel_auto_buy_allow_coupon: boolean;
+  travel_auto_buy_allow_diamond: boolean;
+  travel_auto_guard_swap: boolean;
 }
 
 export interface IntervalConfig {

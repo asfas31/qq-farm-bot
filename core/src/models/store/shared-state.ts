@@ -9,6 +9,7 @@ const { createConfigStorage } = require('./config-storage');
 const { storageError } = require('../../services/json-db');
 const { parseHourOfDay } = require('../../utils/hour-of-day');
 const { RANCH_AUTOMATION_DEFAULTS, normalizeRanchSetting, migrateRanchMarketAutomation } = require('../../config/ranch-automation');
+const { normalizeTravelSwitches } = require('../../config/travel-activity-window');
 
 const STORE_FILE: string = getDataFile('store.json');
 const ACCOUNTS_FILE: string = getDataFile('accounts.json');
@@ -109,6 +110,18 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         yishu_scan_friend_limit: 20,
         yishu_scan_interval_minutes: 30,
         yishu_sell_min_count: 1,
+        // 川蜀纪行 · 宠物旅行：主开关默认关，子开关开启主开关后生效；
+        // 活动结束后 normalizeTravelSwitches 会把历史开关归一化为关，防止过期配置拉起任务。
+        travel_auto_enabled: false,
+        travel_auto_claim_letter: true,
+        travel_auto_claim_settle: true,
+        travel_auto_claim_pass: true,
+        travel_auto_start_trip: true,
+        travel_auto_buy_food: true,
+        travel_auto_buy_allow_gold: true,
+        travel_auto_buy_allow_coupon: false,
+        travel_auto_buy_allow_diamond: false,
+        travel_auto_guard_swap: true,
     },
     plantingStrategy: 'max_exp',
     preferredSeedId: 0,
@@ -412,6 +425,8 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = accoun
             }
         }
     }
+    // 川蜀纪行 · 宠物旅行：活动结束后把历史开关归一化为关，防止过期配置拉起定时任务。
+    normalizeTravelSwitches(cfg.automation as Record<string, any>);
 
     if (src.plantingStrategy && ALLOWED_PLANTING_STRATEGIES.includes(src.plantingStrategy)) {
         cfg.plantingStrategy = src.plantingStrategy;

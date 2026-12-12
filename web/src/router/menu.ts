@@ -84,8 +84,7 @@ export const menuRoutes: MenuItem[] = [
   },
 ]
 
-export const ranchMenuRoutes: MenuItem[] = [
-  { path: 'ranch', name: 'ranch-dashboard', label: '概览', icon: 'i-carbon-dashboard', component: () => import('@/views/RanchOverview.vue'), meta: { gameSpace: 'ranch' } },
+export const ranchMenuRoutes: MenuItem[] = [  { path: 'ranch', name: 'ranch-dashboard', label: '概览', icon: 'i-carbon-dashboard', component: () => import('@/views/RanchOverview.vue'), meta: { gameSpace: 'ranch' } },
   { path: 'ranch/personal', name: 'ranch-personal', label: '个人', icon: 'i-carbon-sprout', component: () => import('@/views/Ranch.vue'), meta: { gameSpace: 'ranch', ranchSection: 'personal' } },
   { path: 'ranch/illustrated', name: 'ranch-illustrated', label: '图鉴', icon: 'i-carbon-book', component: () => import('@/views/Ranch.vue'), meta: { gameSpace: 'ranch', ranchSection: 'illustrated' } },
   { path: 'ranch/activity', name: 'ranch-activity-center', label: '活动', icon: 'i-carbon-gift', component: () => import('@/views/Ranch.vue'), meta: { gameSpace: 'ranch', ranchSection: 'activity' } },
@@ -96,7 +95,19 @@ export const ranchMenuRoutes: MenuItem[] = [
   { path: 'ranch/settings', name: 'ranch-Settings', label: '设置', icon: 'i-carbon-settings', component: () => import('@/views/Settings.vue'), meta: { gameSpace: 'ranch' } },
 ]
 
-export const allMenuRoutes = [...menuRoutes, ...ranchMenuRoutes]
+/** 仅超级管理员可见的页面：不进侧栏公共菜单，由 Sidebar 按角色追加。 */
+export const adminMenuRoutes: MenuItem[] = [
+  {
+    path: 'admin/security',
+    name: 'admin-security',
+    label: '安全审计',
+    icon: 'i-carbon-security',
+    component: () => import('@/views/SecurityAudit.vue'),
+    meta: { adminOnly: true } as any,
+  },
+]
+
+export const allMenuRoutes = [...menuRoutes, ...ranchMenuRoutes, ...adminMenuRoutes]
 export function getSpaceMenu(inRanch: boolean) {
   return inRanch ? ranchMenuRoutes : menuRoutes
 }

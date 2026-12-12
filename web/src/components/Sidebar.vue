@@ -311,6 +311,11 @@ const navItems = computed(() => {
     }))
   if (userStore.isAdmin) {
     items.push({
+      path: '/admin/security',
+      label: '安全审计',
+      icon: 'i-carbon-security',
+    })
+    items.push({
       path: '/admin/cardkeys',
       label: '卡密管理',
       icon: 'i-carbon-key',

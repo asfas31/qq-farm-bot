@@ -68,6 +68,8 @@ watch(activeTab, (newTab) => {
       query: { ...route.query, tab: newTab },
     })
   }
+  if (newTab === 'system' && userStore.isAdmin)
+    void loadLoginAudits()
 })
 
 watch(() => route.query.tab, (value) => {
@@ -177,6 +179,8 @@ onMounted(async () => {
     await settingStore.fetchSettings('')
   await loadAccountDevice()
   await Promise.all([loadSystemConfig(), loadDevicePresets(), loadUpdateStatus(), loadDefaultStrategy(), loadUserDefaultStrategy()])
+  if (activeTab.value === 'system' && userStore.isAdmin)
+    void loadLoginAudits()
 })
 
 function openSettings(account: any) {
@@ -1400,6 +1404,39 @@ const passwordForm = ref({
   new: '',
   confirm: '',
 })
+
+// ==================== 登录日志 ====================
+const loginAudits = ref<any[]>([])
+const loginAuditLoading = ref(false)
+const loginAuditError = ref('')
+
+function formatAuditTime(value: string) {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? (value || '—') : date.toLocaleString('zh-CN', { hour12: false })
+}
+
+function formatAuditAction(action: string) {
+  return { login: '登录', logout: '退出', restart: '重启服务' }[action] || action || '—'
+}
+
+async function loadLoginAudits() {
+  if (!userStore.isAdmin)
+    return
+  loginAuditLoading.value = true
+  loginAuditError.value = ''
+  try {
+    const { data } = await api.get('/api/admin/login-audits', { params: { limit: 50 } })
+    if (!data?.ok)
+      throw new Error(getApiErrorMessage(data, '加载登录日志失败'))
+    loginAudits.value = Array.isArray(data.data) ? data.data : []
+  }
+  catch (e: any) {
+    loginAuditError.value = getApiErrorMessage(e, '加载登录日志失败')
+  }
+  finally {
+    loginAuditLoading.value = false
+  }
+}
 
 const localOffline = ref(normalizeOfflineConfig())
 const hasActivePushChannel = computed(() =>
@@ -3220,6 +3257,84 @@ onBeforeUnmount(() => {
                   >
                     修改管理员密码
                   </BaseButton>
+                </div>
+              </section>
+
+              <section class="farm-card rounded-lg p-4">
+                <div class="mb-4 flex items-start gap-3">
+                  <div class="h-9 w-9 flex shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-900/25 dark:text-emerald-400">
+                    <span class="i-carbon-login text-xl" />
+                  </div>
+                  <div class="min-w-0 flex-1">
+                    <h4 class="text-base text-gray-900 font-bold dark:text-gray-100">
+                      登录日志
+                    </h4>
+                    <p class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                      记录登录、退出与「重启服务」的来源 IP，用于追溯谁在什么时候动过面板
+                    </p>
+                  </div>
+                  <BaseButton
+                    variant="secondary"
+                    size="sm"
+                    :loading="loginAuditLoading"
+                    @click="loadLoginAudits"
+                  >
+                    刷新
+                  </BaseButton>
+                </div>
+
+                <div v-if="loginAuditError" class="text-xs text-red-600 dark:text-red-400">
+                  {{ loginAuditError }}
+                </div>
+                <div v-else class="overflow-x-auto">
+                  <table class="w-full min-w-[640px] text-left text-xs">
+                    <thead class="text-gray-500 dark:text-gray-400">
+                      <tr>
+                        <th class="py-1.5 pr-3 font-medium">时间</th>
+                        <th class="py-1.5 pr-3 font-medium">用户</th>
+                        <th class="py-1.5 pr-3 font-medium">动作</th>
+                        <th class="py-1.5 pr-3 font-medium">结果</th>
+                        <th class="py-1.5 pr-3 font-medium">IP</th>
+                        <th class="py-1.5 font-medium">设备</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr
+                        v-for="(row, idx) in loginAudits"
+                        :key="`${row.ts}-${idx}`"
+                        class="border-t border-gray-100 dark:border-gray-700/60"
+                      >
+                        <td class="whitespace-nowrap py-1.5 pr-3 text-gray-600 dark:text-gray-300">
+                          {{ formatAuditTime(row.ts) }}
+                        </td>
+                        <td class="py-1.5 pr-3">
+                          {{ row.username }}
+                          <span class="ml-1 text-[10px] text-gray-400">{{ row.role === 'admin' ? '管理员' : '用户' }}</span>
+                        </td>
+                        <td class="py-1.5 pr-3">
+                          {{ formatAuditAction(row.action) }}
+                        </td>
+                        <td
+                          class="py-1.5 pr-3"
+                          :class="row.result === 'success' ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'"
+                        >
+                          {{ row.result === 'success' ? '成功' : '失败' }}
+                          <span v-if="row.reason" class="ml-1 text-[10px] text-gray-400">{{ row.reason }}</span>
+                        </td>
+                        <td class="whitespace-nowrap py-1.5 pr-3 font-mono">
+                          {{ row.ip }}
+                        </td>
+                        <td class="max-w-[220px] truncate py-1.5 text-gray-500 dark:text-gray-400" :title="row.userAgent">
+                          {{ row.userAgent || '—' }}
+                        </td>
+                      </tr>
+                      <tr v-if="!loginAuditLoading && !loginAudits.length">
+                        <td colspan="6" class="py-4 text-center text-gray-400">
+                          暂无记录（新版本上线后开始记录，历史上线信息仍在 combined.log）
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
                 </div>
               </section>
             </div>

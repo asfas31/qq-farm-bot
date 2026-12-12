@@ -8,12 +8,14 @@ const { getSchedulerRegistrySnapshot } = require('../../services/scheduler');
 const { createModuleLogger } = require('../../services/logger');
 const adminStore = require('../../models/admin-store');
 const userStore = require('../../models/user-store');
+const loginAudit = require('../../services/login-audit');
 const { getActiveWebBuildId } = require('./web-version');
 
 const {
     getClientIp,
     issueToken,
     createAuthRequired,
+    createAdminRequired,
     getAccId,
     getAuth,
     handleApiError,
@@ -32,6 +34,7 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
         }
 
         const clientIp = getClientIp(req);
+        const userAgent = String(req.headers['user-agent'] || '');
         const adminInfo = adminStore.getAdminInfo();
         const isAdminLogin = String(username) === adminInfo.username;
 
@@ -40,6 +43,15 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
             if (result?.error) {
                 const statusCode = result.error === 'rate_limit' ? 429 : result.error === 'locked' ? 423 : 401;
                 adminLogger.warn('登录失败', { username, error: result.error, ip: clientIp });
+                loginAudit.recordLoginAudit({
+                    username: String(username),
+                    role: 'admin',
+                    ip: clientIp,
+                    action: 'login',
+                    result: 'failure',
+                    reason: result.error || result.message,
+                    userAgent,
+                });
                 return res.status(statusCode).json({
                     ok: false,
                     error: result.message,
@@ -57,6 +69,14 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
             const token = session.token;
             ctx.tokens.add(token);
             adminLogger.info('超级管理员登录成功', { username: result.username, ip: clientIp });
+            loginAudit.recordLoginAudit({
+                username: result.username,
+                role: 'admin',
+                ip: clientIp,
+                action: 'login',
+                result: 'success',
+                userAgent,
+            });
             return res.json({
                 ok: true,
                 data: {
@@ -71,6 +91,15 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
         const result = userStore.validateUser(String(username), String(password), clientIp);
         if (!result.ok) {
             adminLogger.warn('用户登录失败', { username, error: result.error, ip: clientIp });
+            loginAudit.recordLoginAudit({
+                username: String(username),
+                role: 'user',
+                ip: clientIp,
+                action: 'login',
+                result: 'failure',
+                reason: result.error || result.message,
+                userAgent,
+            });
             return res.status(401).json({
                 ok: false,
                 error: result.message,
@@ -86,6 +115,14 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
         }).token;
         ctx.tokens.add(token);
         adminLogger.info('用户登录成功', { username: result.user.username, ip: clientIp });
+        loginAudit.recordLoginAudit({
+            username: result.user.username,
+            role: 'user',
+            ip: clientIp,
+            action: 'login',
+            result: 'success',
+            userAgent,
+        });
         return res.json({
             ok: true,
             data: {
@@ -147,6 +184,22 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
         res.json({ ok: true, data: { ok: true, uptime: process.uptime(), version, webBuildId: getActiveWebBuildId() } });
     });
 
+    // 登录/操作审计（仅超级管理员可看），供追溯谁在什么 IP 登录过、重启过服务。
+    app.get('/api/admin/login-audits', createAdminRequired(), (req: Request, res: Response) => {
+        try {
+            const data = loginAudit.listLoginAudits({
+                limit: req.query.limit,
+                username: req.query.username,
+                ip: req.query.ip,
+                result: req.query.result,
+                action: req.query.action,
+            });
+            res.json({ ok: true, data });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+
     app.get('/api/game-version', async (_req: Request, res: Response) => {
         const { clientVersion, wxClientVersion } = getRuntimeConfig();
         const { getServiceSummary } = require('../../session/ipc');
@@ -194,6 +247,16 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
 
     app.post('/api/logout', (req: Request, res: Response) => {
         const token = (req as any).adminToken;
+        const auth = getAuth(req);
+        const clientIp = getClientIp(req);
+        loginAudit.recordLoginAudit({
+            username: auth?.username || 'unknown',
+            role: (auth?.role as any) || 'unknown',
+            ip: clientIp,
+            action: 'logout',
+            result: 'success',
+            userAgent: String(req.headers['user-agent'] || ''),
+        });
         if (token) {
             userStore.revokeSession(String(token));
             ctx.tokens.delete(token);

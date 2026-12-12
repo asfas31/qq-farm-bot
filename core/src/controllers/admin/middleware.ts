@@ -93,13 +93,9 @@ function createAuthRequired(ctx: AdminContext) {
             next();
             return;
         }
-        // 兼容旧版内存 token（本进程内签发的管理员 token）
-        if (ctx.tokens.has(token)) {
-            req.auth = { userId: 'admin', username: 'admin', role: 'admin', expiresAt: 0 };
-            req.adminToken = token;
-            next();
-            return;
-        }
+        // 不再保留「内存 token 直接当管理员」的兼容分支：
+        // 该分支会让已作废的 token 继续有效，等于给账号留了后门。
+        // 会话唯一来源是 data/sessions.json，删除即失效。
         res.status(401).json({ ok: false, error: 'Unauthorized' });
     };
 }

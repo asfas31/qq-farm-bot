@@ -94,12 +94,11 @@ function setupSocketIO(ctx: AdminContext): void {
             : '';
         const token = authToken || headerToken;
         const session = token ? userStore.getSession(token) : null;
-        if (!token || (!session && !ctx.tokens.has(token))) {
+        // 只认 sessions.json 里的会话，避免被作废的 token 通过旧兼容分支继续连上 socket
+        if (!token || !session) {
             return next(new Error('Unauthorized'));
         }
-        socket.data.auth = session
-            ? { userId: session.userId, role: session.role, username: session.username }
-            : { userId: 'admin', role: 'admin', username: 'admin' };
+        socket.data.auth = { userId: session.userId, role: session.role, username: session.username };
         socket.data.adminToken = token;
         return next();
     });

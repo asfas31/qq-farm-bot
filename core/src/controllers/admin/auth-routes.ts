@@ -307,22 +307,19 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
             let revoked = 0;
             if (all) {
                 revoked = userStore.revokeAllSessions();
+                ctx.tokens.clear();
             } else if (targetToken) {
                 userStore.revokeSession(targetToken);
+                ctx.tokens.delete(targetToken);
                 revoked = 1;
             } else if (role) {
                 const before = userStore.listSessions().filter((item: any) => item.role === role).length;
                 userStore.revokeRoleSessions(role);
+                // PersistentTokenSet 里存的是 token 的 sha256，只能整体清空
+                ctx.tokens.clear();
                 revoked = before;
             } else {
                 return res.status(400).json({ ok: false, error: '请指定要作废的会话' });
-            }
-
-            // 内存 token 集合也要跟着清，否则本进程内旧 token 仍然可用
-            if (ctx.tokens instanceof Set) {
-                for (const token of Array.from(ctx.tokens as Set<string>)) {
-                    if (!userStore.getSession(token)) (ctx.tokens as Set<string>).delete(token);
-                }
             }
 
             loginAudit.recordLoginAudit({
@@ -338,7 +335,7 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
                 ok: true,
                 data: {
                     revoked,
-                    selfRevoked: all || targetToken === currentToken,
+                    selfRevoked: all || targetToken === currentToken || role === 'admin',
                 },
             });
         } catch (e: any) {

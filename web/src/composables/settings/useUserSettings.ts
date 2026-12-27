@@ -7,6 +7,7 @@ type AlertType = 'primary' | 'danger'
 
 const CHANNEL_DOCS: Record<string, string> = {
   webhook: '',
+  qqbot: 'https://bot.q.qq.com/wiki/',
   qmsg: 'https://qmsg.zendee.cn/',
   serverchan: 'https://sct.ftqq.com/',
   pushplus: 'https://www.pushplus.plus/',
@@ -39,6 +40,7 @@ export function useUserSettings(showAlert: (message: string, type?: AlertType) =
     reloginUrlMode: 'none',
     endpoint: '',
     token: '',
+    secret: '',
     title: '',
     msg: '',
     offlineDeleteSec: 0,
@@ -72,6 +74,7 @@ export function useUserSettings(showAlert: (message: string, type?: AlertType) =
     { label: '企业微信群机器人', value: 'wecombot' },
     { label: 'Discord', value: 'discord' },
     { label: 'WxPusher', value: 'wxpusher' },
+    { label: 'QQ 官方机器人', value: 'qqbot' },
   ]
 
   const reloginUrlModeOptions = [

@@ -1,5 +1,5 @@
 import type { OfflineReminderChannel } from '../types/config';
-import { isPushChannelConfigured, PUSHOO_CHANNELS } from '../config/push-channels';
+import { isPushChannelConfigured, parseQQBotTarget, PUSHOO_CHANNELS } from '../config/push-channels';
 /**
  * 推送接口封装（基于 pushoo）
  */
@@ -10,6 +10,15 @@ const pushoo = require('pushoo').default;
 
 const DINGTALK_WEBHOOK_PREFIX = 'https://oapi.dingtalk.com/robot/send?access_token=';
 const MEOW_DEFAULT_BASE_URL = 'https://api.chuckfang.com';
+const QQ_BOT_TOKEN_URL = 'https://bots.qq.com/app/getAppAccessToken';
+const QQ_BOT_API_BASE = 'https://api.sgroup.qq.com';
+const QQ_BOT_SANDBOX_API_BASE = 'https://sandbox.api.sgroup.qq.com';
+// access_token 两小时有效，按 AppID + Secret 摘要缓存并在到期前 60 秒刷新
+const qqBotTokenCache = new Map<string, { token: string, expiresAt: number }>();
+
+function qqBotCacheKey(appId: string, appSecret: string): string {
+    return `${appId}:${crypto.createHash('sha256').update(appSecret).digest('hex').slice(0, 12)}`;
+}
 
 function assertRequiredText(name: string, value: any): string {
     const text: string = String(value || '').trim();
@@ -112,6 +121,70 @@ async function sendMeowMessage(payload: any): Promise<any> {
     return data;
 }
 
+
+/**
+ * QQ 官方机器人推送。endpoint 配置为 c2c:OPENID / group:GROUP_OPENID / channel:CHANNEL_ID，
+ * 沙箱环境在前面加 sandbox@。token 字段放 AppID，secret 字段放 AppSecret。
+ */
+async function getQQBotAccessToken(appId: string, appSecret: string): Promise<string> {
+    const cacheKey = qqBotCacheKey(appId, appSecret);
+    const cached = qqBotTokenCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now() + 60_000) return cached.token;
+    let data: any = null;
+    try {
+        const response = await axios.post(QQ_BOT_TOKEN_URL, { appId, clientSecret: appSecret }, { timeout: 15000 });
+        data = response.data;
+    } catch (error: any) {
+        data = error?.response?.data;
+    }
+    const token = String(data?.access_token || '').trim();
+    if (!token) {
+        const reason = String(data?.message || data?.errmsg || data?.error || '接口未返回 access_token');
+        throw new Error(`QQ 机器人获取 Token 失败：${reason}`.slice(0, 300));
+    }
+    const expiresIn = Math.max(60, Number(data?.expires_in) || 7200);
+    qqBotTokenCache.set(cacheKey, { token, expiresAt: Date.now() + expiresIn * 1000 });
+    return token;
+}
+
+async function sendQQBotMessage(payload: any): Promise<any> {
+    const target = parseQQBotTarget(payload.endpoint);
+    if (!target) {
+        throw new Error('QQ 机器人推送目标格式无效，应为 c2c:OPENID / group:GROUP_OPENID / channel:CHANNEL_ID');
+    }
+    const appId = assertRequiredText('QQ 机器人 AppID', payload.token);
+    const appSecret = assertRequiredText('QQ 机器人 AppSecret', payload.secret);
+    const title = assertRequiredText('title', payload.title);
+    const content = assertRequiredText('content', payload.content);
+    const text = `${title}\n${content}`.slice(0, 1800);
+    const markdownText = String(payload.markdown || '').trim().slice(0, 4000);
+    const useMarkdown = Boolean(markdownText) && target.type !== 'channel';
+    const textBody: any = target.type === 'channel'
+        ? { content: text }
+        : { content: text, msg_type: 0, msg_seq: crypto.randomInt(1, 1_000_000) };
+    const markdownBody: any = {
+        msg_type: 2,
+        markdown: { content: markdownText },
+        msg_seq: crypto.randomInt(1, 1_000_000),
+    };
+    const base = target.sandbox ? QQ_BOT_SANDBOX_API_BASE : QQ_BOT_API_BASE;
+    const path = target.type === 'c2c'
+        ? `/v2/users/${encodeURIComponent(target.target)}/messages`
+        : target.type === 'group'
+            ? `/v2/groups/${encodeURIComponent(target.target)}/messages`
+            : `/channels/${encodeURIComponent(target.target)}/messages`;
+    const accessToken = await getQQBotAccessToken(appId, appSecret);
+    const post = (body: any) => axios.post(`${base}${path}`, body, {
+        headers: {
+            Authorization: `QQBot ${accessToken}`,
+            'X-Union-Appid': appId,
+            'Content-Type': 'application/json',
+        },
+        timeout: 15000,
+    }).then((response: any) => response.data);
+    return post(useMarkdown ? markdownBody : textBody);
+}
+
 // 各渠道成功码并不统一：bark 回 { code: 200, message: 'success' }，pushplus 回 { code: 200 }，
 // Server酱 回 { code: 0 }，钉钉回 { errcode: 0 }，MeoW 回 { status: 200 }。
 // 把这些统一视作成功，避免「通知已收到却提示失败」。
@@ -164,7 +237,9 @@ async function sendPushooMessage(payload: any = {}): Promise<{ ok: boolean; code
         ? await sendDingTalkMessage({ endpoint, token, secret, title, content })
         : channel === 'meow'
             ? await sendMeowMessage({ endpoint, token, title, content })
-            : await pushoo(channel, request);
+            : channel === 'qqbot'
+                ? await sendQQBotMessage({ endpoint, token, secret, title, content })
+                : await pushoo(channel, request);
 
     const raw: any = (result && typeof result === 'object') ? result : { data: result };
     const hasError = Boolean(raw.error) || raw.ok === false || raw.success === false || raw.status === 'failed';
@@ -186,6 +261,12 @@ async function sendPushooMessage(payload: any = {}): Promise<{ ok: boolean; code
 
 function pushChannelError(entry: OfflineReminderChannel, required: boolean): string {
     if (!PUSHOO_CHANNELS.has(entry.channel)) return '不支持的推送渠道';
+    if (entry.channel === 'qqbot') {
+        if (!parseQQBotTarget(entry.endpoint)) return 'QQ 机器人目标格式应为 c2c:OPENID / group:GROUP_OPENID / channel:CHANNEL_ID';
+        if (required && !entry.token) return 'QQ 机器人需要填写 AppID';
+        if (required && !entry.secret) return 'QQ 机器人需要填写 AppSecret';
+        return '';
+    }
     if (required && !isPushChannelConfigured(entry)) {
         if (entry.channel === 'webhook') return 'Webhook 渠道需要填写接口地址';
         if (entry.channel === 'dingtalk') return '钉钉渠道需要填写 Webhook 地址';
@@ -222,5 +303,7 @@ module.exports = {
     createDingTalkSign,
     isPushResultSuccess,
     sendMeowMessage,
+    getQQBotAccessToken,
+    sendQQBotMessage,
     sendPushooMessage,
 };

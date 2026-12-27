@@ -2,12 +2,15 @@
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
+import { onUnmounted, ref } from 'vue'
+import api from '@/api'
 
 interface OfflineReminderConfig {
   channel: string
   reloginUrlMode: string
   endpoint: string
   token: string
+  secret: string
   title: string
   msg: string
   offlineDeleteSec: number
@@ -35,6 +38,76 @@ const emit = defineEmits<{
 }>()
 
 const config = defineModel<OfflineReminderConfig>('config', { required: true })
+
+const qqBindState = ref<{
+  phase: string
+  qrImage?: string
+  qrUrl?: string
+  error?: string
+  credentials?: { appId: string, appSecret: string, userOpenid?: string }
+}>({ phase: 'idle' })
+const qqBindLoading = ref(false)
+let qqBindTimer: any = null
+
+function stopQqBindTimer() {
+  if (qqBindTimer) {
+    clearInterval(qqBindTimer)
+    qqBindTimer = null
+  }
+}
+
+async function pollQqBind() {
+  try {
+    const { data } = await api.get('/api/settings/qqbot/qr/state')
+    const st = data?.data || {}
+    qqBindState.value = st
+    if (st.phase === 'success' && st.credentials?.appId) {
+      stopQqBindTimer()
+      qqBindLoading.value = false
+      const openid = st.credentials.userOpenid || ''
+      if (openid)
+        config.value.endpoint = `c2c:${openid}`
+      config.value.token = st.credentials.appId || ''
+      config.value.secret = st.credentials.appSecret || ''
+    }
+    else if (st.phase === 'failed') {
+      stopQqBindTimer()
+      qqBindLoading.value = false
+    }
+  }
+  catch {}
+}
+
+async function startQqBind() {
+  stopQqBindTimer()
+  qqBindLoading.value = true
+  qqBindState.value = { phase: 'waiting' }
+  try {
+    const { data } = await api.post('/api/settings/qqbot/qr/start')
+    if (!data?.ok)
+      throw new Error(data?.error || '发起扫码失败')
+    qqBindState.value = data.data || { phase: 'waiting' }
+    qqBindTimer = setInterval(() => { void pollQqBind() }, 1500)
+  }
+  catch (e: any) {
+    qqBindLoading.value = false
+    qqBindState.value = { phase: 'failed', error: e?.response?.data?.error || e?.message || '发起扫码失败' }
+  }
+}
+
+async function cancelQqBind() {
+  stopQqBindTimer()
+  qqBindLoading.value = false
+  await api.post('/api/settings/qqbot/qr/cancel').catch(() => {})
+  qqBindState.value = { phase: 'idle' }
+}
+
+onUnmounted(() => {
+  stopQqBindTimer()
+  if (qqBindState.value.phase === 'waiting')
+    void api.post('/api/settings/qqbot/qr/cancel').catch(() => {})
+})
+
 </script>
 
 <template>
@@ -132,18 +205,63 @@ const config = defineModel<OfflineReminderConfig>('config', { required: true })
       <template v-else>
         <BaseInput
           v-model="config.endpoint"
-          label="接口地址"
+          :label="config.channel === 'qqbot' ? '推送目标（c2c:OpenID / group:群OpenID）' : '接口地址'"
           type="text"
-          :disabled="config.channel !== 'webhook'"
-          placeholder="Webhook 渠道填写接口地址"
+          :disabled="config.channel !== 'webhook' && config.channel !== 'qqbot'"
+          :placeholder="config.channel === 'qqbot' ? 'c2c:OPENID（扫码绑定后自动填入）' : 'Webhook 渠道填写接口地址'"
         />
 
         <BaseInput
           v-model="config.token"
-          label="Token"
+          :label="config.channel === 'qqbot' ? 'AppID' : 'Token'"
           type="text"
-          placeholder="接收端 token"
+          :placeholder="config.channel === 'qqbot' ? 'QQ 机器人 AppID 或扫码获取' : '接收端 token'"
         />
+
+        <template v-if="config.channel === 'qqbot'">
+          <BaseInput
+            v-model="config.secret"
+            label="AppSecret"
+            type="password"
+            placeholder="QQ 机器人 AppSecret"
+          />
+          <div class="flex flex-col gap-2 rounded-lg border border-dashed border-gray-300 p-3 dark:border-gray-600">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-sm text-gray-700 font-medium dark:text-gray-300">QQ 官方机器人（扫码添加）</span>
+              <BaseButton
+                variant="primary"
+                size="sm"
+                :loading="qqBindLoading"
+                @click="startQqBind"
+              >
+                扫码获取 AppID / AppSecret
+              </BaseButton>
+              <BaseButton
+                v-if="qqBindState.phase === 'waiting'"
+                variant="text"
+                size="sm"
+                @click="cancelQqBind"
+              >
+                取消
+              </BaseButton>
+            </div>
+            <p v-if="qqBindState.phase === 'waiting'" class="text-xs text-gray-500 dark:text-gray-400">
+              请用手机 QQ 扫描下方二维码并按提示添加机器人；成功后会自动填入 AppID、AppSecret 和推送目标。
+            </p>
+            <img
+              v-if="qqBindState.phase === 'waiting' && qqBindState.qrImage"
+              :src="qqBindState.qrImage"
+              alt="QQ 机器人绑定二维码"
+              class="h-56 w-56 rounded bg-white object-contain p-1"
+            >
+            <p v-if="qqBindState.phase === 'failed'" class="text-xs text-red-500">
+              {{ qqBindState.error || '扫码绑定失败，请重试' }}
+            </p>
+            <p v-if="qqBindState.phase === 'success'" class="text-xs text-green-600">
+              已获取机器人凭据并填入下方，请点「保存下线提醒设置」。
+            </p>
+          </div>
+        </template>
 
         <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
           <BaseInput

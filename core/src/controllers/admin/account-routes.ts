@@ -13,6 +13,7 @@ const { readLedger } = require('../../services/currency-ledger');
 const { readFarmLedger, readRanchLedger } = require('../../services/operation-ledger');
 const { peekCredentialTicket, consumeCredentialTicket } = require('./wx-login-routes');
 const { pushChannelError, sendPushChannels } = require('../../services/push');
+const qqbotBind = require('../../services/qqbot-bind');
 const { addOrUpdateAccount, deleteAccount } = store;
 const { resolveAccountSaveIntent } = require('../../services/account-save-intent');
 const { findAccountByRef } = require('../../services/account-resolver');
@@ -650,6 +651,29 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             };
             const data = scene === 'ranch' ? readRanchLedger(id, query) : readFarmLedger(id, query);
             res.json({ ok: true, data });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+    // QQ 机器人扫码绑定：官方 connector 直接拿 AppID / AppSecret / 扫码者 OpenID
+    app.post('/api/settings/qqbot/qr/start', async (_req: Request, res: Response) => {
+        try {
+            res.json({ ok: true, data: await qqbotBind.start('admin') });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+    app.get('/api/settings/qqbot/qr/state', (_req: Request, res: Response) => {
+        try {
+            res.json({ ok: true, data: qqbotBind.snapshot('admin') });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+    app.post('/api/settings/qqbot/qr/cancel', (_req: Request, res: Response) => {
+        try {
+            qqbotBind.cancel('admin');
+            res.json({ ok: true });
         } catch (e: any) {
             handleApiError(res, e);
         }

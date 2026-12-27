@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import api from '@/api'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
+import { passwordStrength } from '@/utils/password-strength'
 
 const tokenRef = useStorage('admin_token', '')
 
@@ -14,6 +15,8 @@ const saving = ref(false)
 const errorMessage = ref('')
 
 const passwordMismatch = computed(() => !!confirmPassword.value && newPassword.value !== confirmPassword.value)
+// 密码强度只做提示（不强制大小写/数字/符号），长度 6 位以上即可提交
+const newPwdStrength = computed(() => passwordStrength(newPassword.value))
 const canSubmit = computed(() => !!currentPassword.value && !!newPassword.value && !!confirmPassword.value && !passwordMismatch.value && !saving.value)
 
 async function submit() {
@@ -73,7 +76,7 @@ async function submit() {
           type="password"
           label="新密码"
           autocomplete="new-password"
-          placeholder="至少 6 位，包含两种字符类型"
+          placeholder="至少 6 位"
           :disabled="saving"
         />
         <BaseInput
@@ -86,13 +89,30 @@ async function submit() {
         />
       </div>
 
+      <div v-if="newPassword && newPassword.length < 6" class="text-xs text-[var(--danger)]">
+        密码至少 6 位
+      </div>
+      <!-- 复杂度只提示不强制：任何 6 位以上密码都能保存，简单的会建议用复杂密码 -->
+      <div v-else-if="newPassword" class="flex flex-col gap-1">
+        <div class="h-1.5 w-full max-w-xs overflow-hidden rounded bg-gray-200 dark:bg-gray-700">
+          <div
+            class="h-full rounded transition-all"
+            :class="newPwdStrength.score === 2 ? 'bg-emerald-500' : newPwdStrength.score === 1 ? 'bg-amber-400' : 'bg-red-400'"
+            :style="{ width: `${newPwdStrength.percent}%` }"
+          />
+        </div>
+        <p class="text-xs" :class="newPwdStrength.score === 0 ? 'text-amber-600' : 'text-[var(--text-3)]'">
+          密码强度：{{ newPwdStrength.label }}<template v-if="newPwdStrength.score < 2"> · {{ newPwdStrength.tip }}</template>
+        </p>
+      </div>
+
       <p v-if="errorMessage" role="alert" class="rounded-lg bg-[color-mix(in_srgb,var(--danger)_10%,transparent)] px-3 py-2 text-[0.8125rem] text-[var(--danger)]">
         {{ errorMessage }}
       </p>
 
       <div class="flex flex-wrap items-center justify-between gap-3">
         <p class="text-xs text-[var(--text-3)]">
-          密码长度 6–128 位，需包含大写字母、小写字母、数字、特殊符号中的至少两种。
+          密码长度 6–128 位即可，不强制大小写或符号；建议尽量使用大小写字母、数字、符号混合的复杂密码。
         </p>
         <BaseButton type="submit" size="sm" :loading="saving" :disabled="!canSubmit">
           保存新密码

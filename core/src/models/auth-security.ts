@@ -26,6 +26,8 @@ interface LoginAttempt {
 interface PasswordStrengthResult {
     valid: boolean;
     errors: string[];
+    /** 软提示：密码可用但较简单时建议使用更复杂的密码（不拦截） */
+    warning?: string;
 }
 
 let loginAttempts: Record<string, LoginAttempt> = {};
@@ -131,18 +133,22 @@ function clearFailedAttempts(): void {
 
 function validatePasswordStrength(password: string): PasswordStrengthResult {
     const errors: string[] = [];
-    if (password.length < 6) errors.push('密码长度至少6位');
+    // 只强制长度 6~128 位；大小写、数字、符号等复杂度不强制，只在偏弱时给出软提示。
+    if (password.length < 6) errors.push('密码长度不能少于6位');
     if (password.length > 128) errors.push('密码长度不能超过128位');
-    let typeCount = 0;
-    if (/[a-z]/.test(password)) typeCount++;
-    if (/[A-Z]/.test(password)) typeCount++;
-    if (/\d/.test(password)) typeCount++;
-    if (/[!@#$%^&*(),.?":{}|<>_\-+=[\]\\;'/`~]/.test(password)) typeCount++;
-    if (typeCount < 2) errors.push('密码必须包含大写字母、小写字母、数字、特殊符号中的至少两种');
-    if (['password', '123456', 'qwerty', 'abc123', '111111', '000000'].includes(password.toLowerCase())) {
-        errors.push('密码过于简单，请使用更复杂的密码');
+    let warning: string | undefined;
+    if (errors.length === 0) {
+        let typeCount = 0;
+        if (/[a-z]/.test(password)) typeCount++;
+        if (/[A-Z]/.test(password)) typeCount++;
+        if (/\d/.test(password)) typeCount++;
+        if (/[^A-Za-z0-9]/.test(password)) typeCount++;
+        const common = ['password', '123456', 'qwerty', 'abc123', '111111', '000000', '12345678', 'admin123'];
+        if (typeCount < 2 || password.length < 8 || common.includes(password.toLowerCase())) {
+            warning = '密码较简单，建议尽量使用大小写字母、数字、符号混合的复杂密码（不强制，可直接使用）';
+        }
     }
-    return { valid: errors.length === 0, errors };
+    return { valid: errors.length === 0, errors, warning };
 }
 
 function hashPassword(password: string, salt: string | null = null): string {

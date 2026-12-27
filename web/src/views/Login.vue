@@ -6,6 +6,7 @@ import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import { useAppStore } from '@/stores/app'
 import { useUserStore } from '@/stores/user'
+import { passwordStrength } from '@/utils/password-strength'
 
 const route = useRoute()
 const router = useRouter()
@@ -44,6 +45,8 @@ const blockedText = computed(() => {
 })
 const canSubmit = computed(() => !submitting.value && blockedRemaining.value <= 0 && !!username.value.trim() && !!password.value)
 const canSubmitRegister = computed(() => !regSubmitting.value && !!regCardKey.value.trim() && !!regUsername.value.trim() && regPassword.value.length >= 6 && regPassword.value === regPassword2.value)
+// 密码强度只做提示（不强制大小写/符号），长度 ≥ 6 位即可提交
+const regPwdStrength = computed(() => passwordStrength(regPassword.value))
 const noticeMessage = computed(() => route.query.passwordChanged === '1'
   ? '密码已修改，请使用新密码重新登录'
   : route.query.registered === '1'
@@ -340,6 +343,19 @@ onBeforeUnmount(() => clearInterval(countdown))
           <p v-if="regPassword && regPassword.length < 6" class="text-xs text-[var(--danger)]">
             密码至少 6 位
           </p>
+          <!-- 复杂度只提示不强制：任何 6 位以上密码都能注册，简单的会建议用复杂密码 -->
+          <div v-else-if="regPassword" class="flex flex-col gap-1">
+            <div class="h-1.5 w-full overflow-hidden rounded bg-gray-200 dark:bg-gray-700">
+              <div
+                class="h-full rounded transition-all"
+                :class="regPwdStrength.score === 2 ? 'bg-emerald-500' : regPwdStrength.score === 1 ? 'bg-amber-400' : 'bg-red-400'"
+                :style="{ width: `${regPwdStrength.percent}%` }"
+              />
+            </div>
+            <p class="text-xs" :class="regPwdStrength.score === 0 ? 'text-amber-600' : 'text-[var(--text-3)]'">
+              密码强度：{{ regPwdStrength.label }}<template v-if="regPwdStrength.score < 2"> · {{ regPwdStrength.tip }}</template>
+            </p>
+          </div>
           <p v-if="regPassword2 && regPassword !== regPassword2" class="text-xs text-[var(--danger)]">
             两次输入的密码不一致
           </p>

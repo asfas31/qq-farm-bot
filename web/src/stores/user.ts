@@ -1,4 +1,4 @@
-import { useStorage } from '@vueuse/core'
+import { StorageSerializers, useStorage } from '@vueuse/core'
 import { defineStore } from 'pinia'
 import { computed } from 'vue'
 import api from '@/api'
@@ -14,7 +14,15 @@ export interface UserInfo {
 
 export const useUserStore = defineStore('user', () => {
   const token = useStorage('admin_token', '')
-  const userInfo = useStorage<UserInfo | null>('user_info', null)
+  // user_info 是对象，显式用 object 序列化器：初值 null 时 vueuse 默认选 any 序列化器，
+  // 写入会变成 String(obj)="[object Object]"，router 守卫读 role 永远是 undefined（ADMIN 菜单点了没反应）。
+  try {
+    const raw = localStorage.getItem('user_info')
+    if (raw && raw.charAt(0) !== '{')
+      localStorage.removeItem('user_info')
+  }
+  catch {}
+  const userInfo = useStorage<UserInfo | null>('user_info', null, undefined, { serializer: StorageSerializers.object })
   const isLoggedIn = computed(() => !!token.value)
   const isAdmin = computed(() => userInfo.value?.role === 'admin')
   const username = computed(() => userInfo.value?.username || '')

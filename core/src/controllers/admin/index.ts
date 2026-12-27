@@ -19,6 +19,7 @@ const { mountAccountRoutes } = require('./account-routes');
 const { mountUserRoutes } = require('./user-routes');
 const { mountSecurityRoutes } = require('./security-routes');
 const { mountNotifyRoutes } = require('./notify-routes');
+const { mountPublicQrRoutes } = require('./public-qr-routes');
 const securityStore = require('../../models/security-store');
 const botNotify = require('../../services/bot-notify');
 const { getClientIp } = require('./middleware');
@@ -173,6 +174,8 @@ function startAdminServer(dataProvider: any): void {
     });
 
     // Mount route modules
+    // 公开的掉线登录二维码（走 3007 端口，免登录但随机 token + 短时有效），必须在 /api 鉴权网关之前注册
+    mountPublicQrRoutes(app);
     mountAuthRoutes(app, ctx);
     mountUserRoutes(app, ctx);
     mountSecurityRoutes(app, ctx);

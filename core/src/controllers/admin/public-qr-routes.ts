@@ -54,4 +54,39 @@ function mountPublicQrRoutes(app: Application): void {
     });
 }
 
-module.exports = { mountPublicQrRoutes };
+function readQrMeta(): any | null {
+    try {
+        return JSON.parse(fs.readFileSync(QR_META, 'utf8'));
+    } catch {
+        return null;
+    }
+}
+
+/** 管理员在面板里直接展示当前待扫的登录二维码（手机 QQ 摄像头对着电脑屏幕扫） */
+function mountAdminQrMetaRoute(app: Application, ctx: any): void {
+    const { createAdminRequired } = require('./middleware');
+    const adminRequired = createAdminRequired(ctx);
+    app.get('/api/admin/relogin-qr/current', adminRequired, (_req: Request, res: Response) => {
+        try {
+            const meta = readQrMeta();
+            const expires = Number(meta?.expires) || 0;
+            const available = !!(meta && meta.token && expires > Date.now() / 1000);
+            if (!available) {
+                res.json({ ok: true, data: { available: false } });
+                return;
+            }
+            const resolved = path.resolve(String(meta.file || ''));
+            const fileOk = resolved.startsWith(path.resolve(QR_DIR) + path.sep) && fs.existsSync(resolved);
+            res.json({
+                ok: true,
+                data: fileOk
+                    ? { available: true, token: String(meta.token), expiresAt: Math.round(expires * 1000), url: `/api/public/relogin-qr/${meta.token}.png` }
+                    : { available: false },
+            });
+        } catch {
+            res.json({ ok: true, data: { available: false } });
+        }
+    });
+}
+
+module.exports = { mountPublicQrRoutes, mountAdminQrMetaRoute };

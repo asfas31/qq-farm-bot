@@ -19,7 +19,7 @@ const { mountAccountRoutes } = require('./account-routes');
 const { mountUserRoutes } = require('./user-routes');
 const { mountSecurityRoutes } = require('./security-routes');
 const { mountNotifyRoutes } = require('./notify-routes');
-const { mountPublicQrRoutes } = require('./public-qr-routes');
+const { mountPublicQrRoutes, mountAdminQrMetaRoute } = require('./public-qr-routes');
 const securityStore = require('../../models/security-store');
 const botNotify = require('../../services/bot-notify');
 const { getClientIp } = require('./middleware');
@@ -180,6 +180,7 @@ function startAdminServer(dataProvider: any): void {
     mountUserRoutes(app, ctx);
     mountSecurityRoutes(app, ctx);
     mountNotifyRoutes(app, ctx);
+    mountAdminQrMetaRoute(app, ctx);
 
     // QQ 机器人事件通知：每日播报/到期提醒依赖账号实时状态，这里把状态查询接入并启动定时器
     botNotify.setStatusProvider((accountId: string) => {

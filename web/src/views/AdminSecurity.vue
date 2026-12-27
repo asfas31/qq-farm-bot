@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import api from '@/api'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import { useToastStore } from '@/stores/toast'
@@ -10,6 +10,41 @@ type TabKey = 'ips' | 'logs' | 'free'
 const tab = ref<TabKey>('ips')
 
 const overview = ref<any>({ security: {}, freeClaim: {} })
+
+// ---------------- 账号掉线登录二维码（watchdog 自动弹码后在这里直接展示，手机 QQ 摄像头对着电脑屏幕扫） ----------------
+// QQ 的登录二维码要求实时摄像头扫描（相册识别常常不被认可），所以在面板里直接画出来给手机扫。
+const reloginQr = ref<any>({ available: false })
+const reloginQrLeft = ref(0)
+let qrPollTimer: any = null
+let qrCountTimer: any = null
+
+function refreshQrLeft() {
+  reloginQrLeft.value = reloginQr.value?.available
+    ? Math.max(0, Math.ceil((Number(reloginQr.value.expiresAt) - Date.now()) / 1000))
+    : 0
+  if (reloginQr.value?.available && reloginQrLeft.value <= 0)
+    reloginQr.value = { available: false }
+}
+
+async function loadReloginQr() {
+  try {
+    const { data } = await api.get('/api/admin/relogin-qr/current', { skipErrorToast: true } as any)
+    if (data?.ok) {
+      reloginQr.value = data.data || { available: false }
+      refreshQrLeft()
+    }
+  }
+  catch {}
+}
+function startReloginQrPolling() {
+  void loadReloginQr()
+  qrPollTimer = setInterval(() => { void loadReloginQr() }, 3000)
+  qrCountTimer = setInterval(refreshQrLeft, 1000)
+}
+function stopReloginQrPolling() {
+  if (qrPollTimer) { clearInterval(qrPollTimer); qrPollTimer = null }
+  if (qrCountTimer) { clearInterval(qrCountTimer); qrCountTimer = null }
+}
 
 function fmt(ts: number) {
   if (!ts)
@@ -355,11 +390,32 @@ const FREE_STATUS: Record<string, string> = {
   sold_out: '已领完',
 }
 
-onMounted(() => { void loadOverview(); void loadIps() })
+onMounted(() => { void loadOverview(); void loadIps(); startReloginQrPolling() })
+onBeforeUnmount(() => { stopReloginQrPolling() })
 </script>
 
 <template>
   <div class="space-y-4 pt-1">
+    <!-- 账号掉线登录二维码：只有掉线守护刚生成了有效二维码时才显示 -->
+    <div v-if="reloginQr.available" class="ui-card rounded-lg border-2 border-amber-300 p-4 dark:border-amber-600">
+      <div class="flex flex-wrap items-start gap-4">
+        <img
+          :src="`${reloginQr.url}?v=${reloginQr.token}`"
+          alt="账号登录二维码"
+          class="h-56 w-56 rounded-lg border border-gray-200 bg-white object-contain p-1 dark:border-gray-600"
+        >
+        <div class="min-w-0 flex-1">
+          <div class="text-base font-semibold">账号掉线了，请扫码恢复登录</div>
+          <ul class="mt-2 list-disc space-y-1 pl-4 text-xs leading-relaxed text-gray-600 dark:text-gray-300">
+            <li>用<b>手机 QQ「扫一扫」的摄像头直接对着这块电脑屏幕</b>扫上面的二维码，然后在手机 QQ 里点确认登录（从相册选图识别这种登录码经常不被 QQ 认可，所以请用摄像头对着屏幕扫）。</li>
+            <li>扫完会自动写回新 Code 并重启账号，账号恢复上线后本卡片会自动消失。</li>
+            <li>二维码约 2 分钟有效：过期后掉线守护会自动生成新码，本卡片也会自动刷新，无需操作。</li>
+          </ul>
+          <p class="mt-2 text-sm font-medium text-amber-600">剩余有效时间：{{ reloginQrLeft }} 秒</p>
+        </div>
+      </div>
+    </div>
+
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="inline-flex rounded-lg bg-[var(--bg-subtle,#f3f4f6)] p-1">
         <button

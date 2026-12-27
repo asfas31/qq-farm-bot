@@ -19,6 +19,13 @@ interface AuthenticatedRequest extends Request {
 }
 
 function getClientIp(req: Request): string {
+    // 以 TCP 连接的真实对端为准；只有对端是本机反代（loopback）时才信任代理头，
+    // 否则直连的公网请求可以伪造 X-Forwarded-For / X-Real-IP / CF-Connecting-IP，
+    // 从而绕过每 IP 限领、IP 封禁与登录失败按 IP 统计。
+    let address = String(req.socket?.remoteAddress || (req as any).connection?.remoteAddress || req.ip || 'unknown').replace(/^::ffff:/, '');
+    if (address === '::1') address = '127.0.0.1';
+    const fromLocalProxy = address === '127.0.0.1';
+    if (!fromLocalProxy) return address;
     const cfIp = req.headers['cf-connecting-ip'];
     if (cfIp) return String(cfIp).trim();
     const realIp = req.headers['x-real-ip'];
@@ -28,8 +35,7 @@ function getClientIp(req: Request): string {
         const first = String(forwarded).split(',').map(item => item.trim()).find(Boolean);
         if (first) return first;
     }
-    const address = req.ip || (req as any).connection?.remoteAddress || req.socket?.remoteAddress;
-    return String(address || 'unknown').replace(/^::ffff:/, '');
+    return address;
 }
 
 const issueToken = (): string => crypto.randomBytes(24).toString('hex');

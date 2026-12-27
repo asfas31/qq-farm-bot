@@ -336,6 +336,13 @@ onBeforeUnmount(() => clearInterval(countdown))
             placeholder="再次输入密码"
             :disabled="regSubmitting"
           />
+          <!-- 按钮在校验未通过时是禁用的，这里即时给出原因，避免「按钮点不动又没提示」 -->
+          <p v-if="regPassword && regPassword.length < 6" class="text-xs text-[var(--danger)]">
+            密码至少 6 位
+          </p>
+          <p v-if="regPassword2 && regPassword !== regPassword2" class="text-xs text-[var(--danger)]">
+            两次输入的密码不一致
+          </p>
 
           <p v-if="regError" role="alert" class="rounded-lg bg-[color-mix(in_srgb,var(--danger)_10%,transparent)] px-3 py-2 text-[0.8125rem] text-[var(--danger)]">
             {{ regError }}

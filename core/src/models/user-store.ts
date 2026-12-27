@@ -128,6 +128,8 @@ function validateUsernamePassword(usernameInput: any, passwordInput: any): { ok:
     const username = normalizeUsername(usernameInput);
     const password = String(passwordInput ?? '');
     if (!USERNAME_RE.test(username)) return { ok: false, error: '用户名需为 3~32 位字母、数字或下划线' };
+    // 登录接口把 admin 固定路由到超级管理员校验，普通用户若占用该名字将永远无法登录，直接保留。
+    if (username.toLowerCase() === 'admin') return { ok: false, error: '该用户名不可用（系统保留）' };
     if (password.length < MIN_PASSWORD_LEN) return { ok: false, error: `密码至少 ${MIN_PASSWORD_LEN} 位` };
     if (password.length > 128) return { ok: false, error: '密码过长' };
     return { ok: true };

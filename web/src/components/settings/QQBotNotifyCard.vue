@@ -1,0 +1,166 @@
+<script setup lang="ts">
+import { onMounted, reactive, ref } from 'vue'
+import api from '@/api'
+import BaseButton from '@/components/ui/BaseButton.vue'
+import { useToastStore } from '@/stores/toast'
+
+const toast = useToastStore()
+
+const loading = ref(false)
+const saving = ref(false)
+const testing = ref(false)
+const digesting = ref(false)
+const channel = ref<any>({ configured: false })
+
+const form = reactive({
+  enabled: true,
+  events: {
+    online: true,
+    codeInvalid: true,
+    register: true,
+    freeClaim: true,
+    security: true,
+    expire: true,
+    digest: false,
+  } as Record<string, boolean>,
+  digestTime: '21:00',
+  expireHours: 24,
+})
+
+const EVENT_OPTIONS = [
+  { key: 'online', label: '账号上线通知', desc: '账号连接成功、或掉线后重连成功时提醒' },
+  { key: 'codeInvalid', label: '登录失效提醒', desc: '登录 Code 过期（WS 400），需要更新 Code 或重新扫码时提醒' },
+  { key: 'register', label: '新用户注册通知', desc: '有新用户用卡密注册成功时提醒' },
+  { key: 'freeClaim', label: '免费领取卡密通知', desc: '有人在免费活动中领取卡密时提醒' },
+  { key: 'security', label: '安全告警', desc: 'IP 被管理员封禁、被封禁 IP 尝试访问面板、同一 IP 10 分钟内登录失败 5 次以上时提醒' },
+  { key: 'expire', label: '用户到期提醒', desc: '用户即将到期时提醒（提前小时数可调，同一用户不重复刷屏）' },
+  { key: 'digest', label: '每日定时播报', desc: '每天定时推送一份运行简报：账号在线状态、登录/安全、用户、卡密、免费领取' },
+] as const
+
+function apply(d: any) {
+  const c = d?.config || {}
+  form.enabled = c.enabled !== false
+  for (const opt of EVENT_OPTIONS) {
+    if (c.events && typeof c.events[opt.key] === 'boolean')
+      form.events[opt.key] = c.events[opt.key]
+  }
+  form.digestTime = c.digestTime || '21:00'
+  form.expireHours = Number(c.expireHours) || 24
+  channel.value = d?.channel || { configured: false }
+}
+
+async function load() {
+  loading.value = true
+  try {
+    const { data } = await api.get('/api/admin/notify/settings')
+    if (data?.ok && data.data)
+      apply(data.data)
+  }
+  catch {}
+  finally { loading.value = false }
+}
+
+async function save() {
+  saving.value = true
+  try {
+    const { data } = await api.post('/api/admin/notify/settings', {
+      enabled: form.enabled,
+      events: { ...form.events },
+      digestTime: form.digestTime,
+      expireHours: Number(form.expireHours),
+    })
+    if (!data?.ok)
+      throw new Error(data?.error || '保存失败')
+    apply(data.data)
+    toast.success('通知设置已保存')
+  }
+  catch (e: any) { toast.error(e?.response?.data?.error || e?.message || '保存失败') }
+  finally { saving.value = false }
+}
+
+async function sendTest() {
+  testing.value = true
+  try {
+    const { data } = await api.post('/api/admin/notify/test', {}, { skipErrorToast: true } as any)
+    if (data?.data?.sent)
+      toast.success(data.data.message || '测试消息已发送')
+    else
+      toast.error(data?.data?.message || '发送失败：未配置 QQ 官方机器人渠道')
+  }
+  catch (e: any) { toast.error(e?.response?.data?.error || e?.message || '发送失败') }
+  finally { testing.value = false }
+}
+
+async function sendDigest() {
+  digesting.value = true
+  try {
+    const { data } = await api.post('/api/admin/notify/digest', {}, { skipErrorToast: true } as any)
+    if (data?.data?.sent)
+      toast.success(data.data.message || '播报已发送')
+    else
+      toast.error(data?.data?.message || '发送失败：未配置 QQ 官方机器人渠道')
+  }
+  catch (e: any) { toast.error(e?.response?.data?.error || e?.message || '发送失败') }
+  finally { digesting.value = false }
+}
+
+onMounted(() => { void load() })
+</script>
+
+<template>
+  <div class="ui-card rounded-xl p-4">
+    <div class="mb-1 flex flex-wrap items-center gap-2">
+      <h4 class="flex items-center gap-2 text-base font-bold">
+        <div class="i-carbon-send-alt" />
+        QQ 机器人消息通知
+      </h4>
+      <span v-if="channel.configured" class="rounded bg-emerald-50 px-1.5 py-0.5 text-xs text-emerald-700">已复用「离线提醒」里的 QQ 官方机器人渠道</span>
+      <span v-else class="rounded bg-amber-50 px-1.5 py-0.5 text-xs text-amber-700">未配置 QQ 官方机器人渠道</span>
+    </div>
+    <p class="mb-3 text-xs text-gray-500">
+      除了「下线提醒」，同一个 QQ 机器人还能推送这些事件（全部发到管理员的 QQ）。推送凭据沿用上方「离线提醒 → 推送渠道 → QQ 官方机器人」里保存的 AppID / AppSecret / 目标，不需要重复填写。
+    </p>
+
+    <p v-if="!channel.configured" class="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700">
+      还没有可用的 QQ 机器人渠道：请先在上面「离线提醒」的推送渠道里选择「QQ 官方机器人」，扫码获取 AppID / AppSecret 并保存启用，再回来开启事件通知。
+    </p>
+
+    <div class="mb-3 flex flex-wrap items-center gap-4 text-sm">
+      <label class="flex items-center gap-2">
+        <input v-model="form.enabled" type="checkbox" :disabled="loading">
+        <span class="font-medium">开启事件通知总开关</span>
+      </label>
+    </div>
+
+    <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <label
+        v-for="opt in EVENT_OPTIONS"
+        :key="opt.key"
+        class="flex cursor-pointer items-start gap-2 rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-gray-700"
+      >
+        <input v-model="form.events[opt.key]" type="checkbox" class="mt-1" :disabled="loading">
+        <span class="min-w-0">
+          <span class="block font-medium">{{ opt.label }}</span>
+          <span class="block text-xs text-gray-500">{{ opt.desc }}</span>
+        </span>
+      </label>
+    </div>
+
+    <div class="mt-3 flex flex-wrap items-end gap-4 text-xs text-gray-500">
+      <label class="flex flex-col gap-1">
+        每日播报时间
+        <input v-model="form.digestTime" type="time" class="rounded-md border border-gray-300 bg-transparent px-2 py-1.5 text-sm dark:border-gray-600">
+      </label>
+      <label class="flex flex-col gap-1">
+        到期提前提醒（小时）
+        <input v-model.number="form.expireHours" type="number" min="1" max="168" class="w-28 rounded-md border border-gray-300 bg-transparent px-2 py-1.5 text-sm dark:border-gray-600">
+      </label>
+    </div>
+
+    <div class="mt-3 flex flex-wrap gap-2">
+      <BaseButton variant="primary" size="sm" :loading="saving" @click="save">保存通知设置</BaseButton>
+      <BaseButton variant="secondary" size="sm" :loading="testing" @click="sendTest">发送测试消息</BaseButton>
+      <BaseButton variant="secondary" size="sm" :loading="digesting" @click="sendDigest">立即发送播报预览</BaseButton>
+    </div>
+  </div>
+</template>

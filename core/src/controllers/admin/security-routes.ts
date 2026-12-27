@@ -23,6 +23,7 @@ export {};
 const userStore = require('../../models/user-store');
 const securityStore = require('../../models/security-store');
 const freeClaimStore = require('../../models/free-claim-store');
+const botNotify = require('../../services/bot-notify');
 
 const {
     getClientIp,
@@ -83,6 +84,11 @@ function mountSecurityRoutes(app: Application, ctx: AdminContext): void {
                 userId: auth?.userId, username: auth?.username || '', role: auth?.role || '',
                 detail: `免费领取 ${result.days} 天卡密成功（剩余配额 ${result.remaining}）`,
             });
+            void botNotify.notifyEvent('freeClaim', {
+                title: `免费领取卡密：${auth?.username || '游客'}`,
+                content: `${auth?.username ? `用户 ${auth.username}` : '游客'} 领取了一张 ${result.days} 天免费卡密，IP：${ip}，剩余配额 ${result.remaining} 张。`,
+                label: '免费领取通知',
+            });
             res.json({ ok: true, data: { code: result.code, days: result.days, remaining: result.remaining } });
         } catch (e: any) {
             handleApiError(res, e);
@@ -118,6 +124,11 @@ function mountSecurityRoutes(app: Application, ctx: AdminContext): void {
             securityStore.log({
                 type: 'ip_block', level: 'warn', ip: result.ip.ip, userId: actor.userId, username: actor.username, role: 'admin',
                 detail: `封禁 IP ${result.ip.ip}${body.note ? `：${String(body.note).slice(0, 100)}` : ''}`,
+            });
+            void botNotify.notifyEvent('security', {
+                title: `安全告警 · 封禁 IP ${result.ip.ip}`,
+                content: `管理员 ${actor.username} 封禁了 IP ${result.ip.ip}${body.note ? `（备注：${String(body.note).slice(0, 60)}）` : ''}。`,
+                label: '安全告警',
             });
             res.json({ ok: true, data: result.ip });
         } catch (e: any) {

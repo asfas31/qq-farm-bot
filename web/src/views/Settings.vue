@@ -11,6 +11,7 @@ import OfflineReminderCard from '@/components/settings/OfflineReminderCard.vue'
 import RenewCard from '@/components/settings/RenewCard.vue'
 import WxAutoRefreshCard from '@/components/settings/WxAutoRefreshCard.vue'
 import PasswordSettingsCard from '@/components/settings/PasswordSettingsCard.vue'
+import QQBotNotifyCard from '@/components/settings/QQBotNotifyCard.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import SegmentedTabs from '@/components/ui/SegmentedTabs.vue'
 import { useAccountSettings } from '@/composables/settings/useAccountSettings'
@@ -389,6 +390,7 @@ onMounted(async () => {
             @test="handleTestOffline"
           />
           <RenewCard v-if="!userStore.isAdmin" />
+          <QQBotNotifyCard v-if="userStore.isAdmin" />
           <WxAutoRefreshCard />
         </div>
 

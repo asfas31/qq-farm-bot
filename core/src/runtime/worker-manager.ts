@@ -1,5 +1,6 @@
 export {};
 const { createScheduler } = require('../services/scheduler');
+const botNotify = require('../services/bot-notify');
 
 const { BackendChildTracker } = require('@qq-farm-bot/session-contract');
 const { accountSessionKey, findAccountSession, listHostedSessions, stopHostedAccount } = require('../session/ipc');
@@ -378,7 +379,22 @@ function createWorkerManager(options: WorkerManagerOptions) {
                 worker.disconnectedSince = 0;
                 worker.autoDeleteTriggered = false;
                 worker.wsError = null;
+                // 上线/重连成功通知（QQ 机器人事件通知，只在 离线→在线 的边沿触发一次）
+                if (!worker.notifiedOnline) {
+                    worker.notifiedOnline = true;
+                    const info = (worker.status && worker.status.status) || {};
+                    const nick = String(info.name || worker.name || '').trim();
+                    const lvl = Number(info.level) > 0 ? ` Lv.${Number(info.level)}` : '';
+                    void botNotify.notifyEvent('online', {
+                        title: `账号已上线：${worker.name}`,
+                        content: `账号 ${worker.name} 已成功连接服务器${nick ? `（${nick}${lvl}）` : ''}，自动任务开始运行。`,
+                        key: `online:${accountId}`,
+                        throttleMs: 3000,
+                        label: '上线通知',
+                    });
+                }
             } else if (!worker.stopping) {
+                worker.notifiedOnline = false;
                 const now = Date.now();
                 if (!worker.disconnectedSince) worker.disconnectedSince = now;
                 const offlineMs = now - worker.disconnectedSince;
@@ -443,6 +459,13 @@ function createWorkerManager(options: WorkerManagerOptions) {
                     accountId,
                     worker.name,
                 );
+                void botNotify.notifyEvent('codeInvalid', {
+                    title: `登录失效：${worker.name}`,
+                    content: `账号 ${worker.name} 的登录 Code 已失效（WS 400），需要到面板更新 Code 或重新扫码登录。`,
+                    key: `codeInvalid:${accountId}`,
+                    throttleMs: 10 * 60 * 1000,
+                    label: '登录失效提醒',
+                });
             }
         } else if (msg.type === 'account_kicked') {
             if (worker.terminalHandled) return;

@@ -148,6 +148,9 @@ const LOG_TYPES: Record<string, string> = {
   ip_delete: '删除 IP',
   ip_blocked: '封禁 IP 访问',
   security_logs_clear: '清空日志',
+  notify_config: '机器人通知配置',
+  notify_test: '机器人测试消息',
+  notify_digest: '每日播报发送',
 }
 
 async function loadLogs() {

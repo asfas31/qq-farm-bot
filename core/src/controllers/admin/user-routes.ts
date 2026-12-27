@@ -20,6 +20,7 @@ export {};
 const userStore = require('../../models/user-store');
 const cardkeyStore = require('../../models/cardkey-store');
 const securityStore = require('../../models/security-store');
+const botNotify = require('../../services/bot-notify');
 
 const {
     getClientIp,
@@ -64,6 +65,11 @@ function mountUserRoutes(app: Application, ctx: AdminContext): void {
             // 普通用户会话只存 sessions.json，不进 ctx.tokens（上限 32 条的管理员令牌集合，混入会把管理员挤掉线）
             securityStore.touchIp(regIp, { username: created.user.username, login: true });
             securityStore.log({ type: 'register', level: 'info', ip: regIp, userId: created.user.id, username: created.user.username, role: 'user', detail: `卡密注册成功（+${checked.key.days} 天）` });
+            void botNotify.notifyEvent('register', {
+                title: `新用户注册：${created.user.username}`,
+                content: `用户 ${created.user.username}（#${created.user.id}）使用卡密注册成功，有效期 +${checked.key.days} 天，到期时间 ${new Date(Number(created.user.expiresAt) || Date.now()).toLocaleString()}，IP：${regIp}`,
+                label: '新用户通知',
+            });
             return res.json({
                 ok: true,
                 data: {

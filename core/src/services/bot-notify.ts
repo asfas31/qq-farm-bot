@@ -1,0 +1,251 @@
+export {};
+/**
+ * QQ 官方机器人事件通知服务（全新设计）。
+ *
+ * 与「下线提醒」互补：下线提醒走 offlineReminder 的全部渠道 + 自定义文案；
+ * 这里把同一套 qqbot 渠道复用给更多事件：
+ *   online      账号上线 / 重连成功
+ *   codeInvalid 登录 Code 失效（WS 400），需要更新 Code 或重新扫码
+ *   register    新用户卡密注册
+ *   freeClaim   免费领取卡密成功
+ *   security    安全告警（IP 封禁、被封禁 IP 访问、登录失败频繁）
+ *   expire      用户即将到期（每日检查一次，同一用户 20 小时内不重复）
+ *   digest      每日定时播报（digestTime，同一日期只发一次）
+ */
+
+const store = require('../models/store');
+const notifyStore = require('../models/notify-settings');
+const userStore = require('../models/user-store');
+const securityStore = require('../models/security-store');
+const cardkeyStore = require('../models/cardkey-store');
+const freeClaimStore = require('../models/free-claim-store');
+const { readPushChannels } = require('../config/push-channels');
+const { sendPushChannels } = require('./push');
+const { createModuleLogger } = require('./logger');
+
+const logger = createModuleLogger('bot-notify');
+
+let statusProvider: ((accountId: string) => any) | null = null;
+function setStatusProvider(fn: ((accountId: string) => any) | null): void {
+    statusProvider = typeof fn === 'function' ? fn : null;
+}
+
+/** 取「下线提醒」里已启用的 qqbot 渠道（token=AppID, secret=AppSecret, endpoint=目标） */
+function getQQBotChannel(): any | null {
+    try {
+        const cfg = store.getOfflineReminder ? store.getOfflineReminder() : null;
+        if (!cfg) return null;
+        return readPushChannels(cfg).find((entry: any) => entry.enabled && entry.channel === 'qqbot') || null;
+    } catch {
+        return null;
+    }
+}
+
+function qqbotChannelStatus(): { configured: boolean, type?: string, sandbox?: boolean } {
+    const ch = getQQBotChannel();
+    if (!ch) return { configured: false };
+    const ep = String(ch.endpoint || '');
+    const type = ep.replace(/^sandbox@/, '').split(':')[0] || '';
+    return { configured: true, type, sandbox: ep.startsWith('sandbox@') };
+}
+
+async function sendBotText(title: string, content: string, label = '机器人通知'): Promise<{ ok: boolean, msg?: string }> {
+    const ch = getQQBotChannel();
+    if (!ch) {
+        const msg = '未启用或未配置 QQ 官方机器人推送渠道';
+        logger.warn(`[${label}] ${msg}`);
+        return { ok: false, msg };
+    }
+    try {
+        const results = await sendPushChannels([ch], { title, content });
+        const result: any = (results && results[0]) || {};
+        if (result.ok) {
+            logger.info(`${label}：发送成功 ${title}`);
+            return { ok: true };
+        }
+        const msg = String(result.msg || '发送失败');
+        logger.warn(`${label}：发送失败 ${msg}`);
+        return { ok: false, msg };
+    } catch (e: any) {
+        const msg = String(e?.message || e || '发送异常');
+        logger.warn(`${label}：发送异常 ${msg}`);
+        return { ok: false, msg };
+    }
+}
+
+const lastSent = new Map<string, number>();
+
+interface NotifyEventOptions {
+    title: string;
+    content: string;
+    /** 去重/限频用的键，默认等于事件名（例如同一账号的上线通知用 online:33） */
+    key?: string;
+    /** 同一 key 在该毫秒数内只发送一次（0 = 不限制） */
+    throttleMs?: number;
+    label?: string;
+}
+
+async function notifyEvent(event: string, opts: NotifyEventOptions): Promise<boolean> {
+    try {
+        const cfg = notifyStore.getConfig();
+        if (!cfg.enabled || cfg.events[event] !== true) return false;
+        const now = Date.now();
+        const key = String(opts.key || event);
+        const throttle = Math.max(0, Number(opts.throttleMs) || 0);
+        const last = lastSent.get(key) || 0;
+        if (throttle > 0 && now - last < throttle) return false;
+        lastSent.set(key, now);
+        const res = await sendBotText(opts.title, opts.content, opts.label || '事件通知');
+        return res.ok;
+    } catch (e: any) {
+        logger.warn(`notifyEvent(${event}) 异常: ${e?.message || e}`);
+        return false;
+    }
+}
+
+// 登录失败按 IP 聚合：10 分钟内 >= 5 次推一条安全告警（同一 IP 30 分钟最多一条）
+const loginFailWindow = new Map<string, number[]>();
+async function recordLoginFailure(ip: string, username: string): Promise<void> {
+    try {
+        const address = String(ip || '').trim();
+        if (!address) return;
+        const now = Date.now();
+        const windowMs = 10 * 60 * 1000;
+        const list = (loginFailWindow.get(address) || []).filter(t => now - t < windowMs);
+        list.push(now);
+        if (list.length < 5) {
+            loginFailWindow.set(address, list);
+            return;
+        }
+        loginFailWindow.set(address, []);
+        await notifyEvent('security', {
+            title: '安全告警 · 登录失败频繁',
+            content: `IP ${address} 10 分钟内登录失败 ${list.length} 次（最近尝试账号：${username || '—'}），请留意是否存在暴力尝试。`,
+            key: `loginfail:${address}`,
+            throttleMs: 30 * 60 * 1000,
+            label: '安全告警',
+        });
+    } catch {}
+}
+
+function pad(n: number): string { return String(n).padStart(2, '0'); }
+function dateKey(d: Date): string { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+function fmtTime(ts: number): string {
+    const d = new Date(ts);
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function buildDigest(): string {
+    const now = new Date();
+    const lines: string[] = [];
+    lines.push(`时间：${fmtTime(now.getTime())}`);
+
+    let accounts: any[] = [];
+    try {
+        const data = store.getAccounts ? store.getAccounts() : { accounts: [] };
+        accounts = Array.isArray(data?.accounts) ? data.accounts : [];
+    } catch {}
+    if (!accounts.length) {
+        lines.push('【账号运行】暂无绑定账号');
+    } else {
+        lines.push(`【账号运行】共 ${accounts.length} 个`);
+        for (const acc of accounts) {
+            const name = String(acc.name || acc.id || '');
+            let online = false;
+            let extra = '';
+            try {
+                const st = statusProvider ? statusProvider(String(acc.id)) : null;
+                online = Boolean(st?.connection?.connected);
+                if (online) {
+                    const info = st?.status || {};
+                    const lvl = info.level ? ` Lv.${info.level}` : '';
+                    const gold = Number(st?.sessionGoldGained) || 0;
+                    const exp = Number(st?.sessionExpGained) || 0;
+                    extra = `（${String(info.name || name)}${lvl}，本次在线金币 +${gold} / 经验 +${exp}）`;
+                }
+            } catch {}
+            lines.push(`- ${name}：${online ? '在线' : '离线'}${extra}`);
+        }
+    }
+
+    try {
+        const ov = securityStore.overview();
+        lines.push(`【安全/登录】今日登录成功 ${ov.loginSuccessToday} 次，24h 登录失败 ${ov.loginFailed24h} 次，24h 危险事件 ${ov.danger24h} 次，已封禁 IP ${ov.ipsBlocked} 个`);
+    } catch {}
+    try {
+        const us = userStore.stats();
+        lines.push(`【用户】共 ${us.total} 人（有效 ${us.active} / 到期 ${us.expired} / 禁用 ${us.disabled}）`);
+    } catch {}
+    try {
+        const ks = cardkeyStore.listKeys().stats;
+        lines.push(`【卡密】共 ${ks.total} 张（未使用 ${ks.unused} / 已用完 ${ks.used} / 停用 ${ks.disabled} / 过期 ${ks.expired}）`);
+    } catch {}
+    try {
+        const fc = freeClaimStore.adminOverview().stats;
+        lines.push(`【免费领取】今日领取 ${fc.todayClaimed} 张，活动剩余配额 ${fc.remaining} 张（${fc.status === 'active' ? '进行中' : fc.status === 'disabled' ? '未开启' : fc.status}）`);
+    } catch {}
+    return lines.join('\n');
+}
+
+async function checkExpiringUsers(cfg: any, today: string): Promise<void> {
+    let users: any[] = [];
+    try {
+        users = userStore.listUsers().users || [];
+    } catch {
+        return;
+    }
+    const now = Date.now();
+    for (const user of users) {
+        if (!user || user.enabled === false) continue;
+        const left = Number(user.expiresAt) - now;
+        if (left <= 0 || left > cfg.expireHours * 3600 * 1000) continue;
+        const hours = Math.max(1, Math.ceil(left / 3600 * 1000));
+        await notifyEvent('expire', {
+            title: `用户即将到期：${user.username}`,
+            content: `用户 ${user.username}（#${user.id}）将在约 ${hours} 小时后到期（${fmtTime(Number(user.expiresAt))}），到期后需用新卡密续期。`,
+            key: `expire:${user.id}:${today}`,
+            throttleMs: 20 * 3600 * 1000,
+            label: '到期提醒',
+        });
+    }
+}
+
+let running = false;
+async function tick(now: Date = new Date()): Promise<void> {
+    if (running) return;
+    running = true;
+    try {
+        const cfg = notifyStore.getConfig();
+        if (!cfg.enabled) return;
+        const hm = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+        const today = dateKey(now);
+        if (cfg.events.digest && cfg.digestTime === hm && cfg.digestLastDate !== today) {
+            notifyStore.setDigestLastDate(today);
+            await sendBotText(`QQ农场每日播报 ${today}`, buildDigest(), '每日播报');
+        }
+        if (cfg.events.expire) await checkExpiringUsers(cfg, today);
+    } catch (e: any) {
+        logger.warn(`tick 异常: ${e?.message || e}`);
+    } finally {
+        running = false;
+    }
+}
+
+let timer: any = null;
+function startScheduler(): void {
+    if (timer) return;
+    timer = setInterval(() => { void tick(); }, 30_000);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+}
+
+module.exports = {
+    setStatusProvider,
+    getQQBotChannel,
+    qqbotChannelStatus,
+    sendBotText,
+    notifyEvent,
+    recordLoginFailure,
+    buildDigest,
+    tick,
+    startScheduler,
+};

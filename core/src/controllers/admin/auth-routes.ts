@@ -9,6 +9,7 @@ const { createModuleLogger } = require('../../services/logger');
 const adminStore = require('../../models/admin-store');
 const userStore = require('../../models/user-store');
 const securityStore = require('../../models/security-store');
+const botNotify = require('../../services/bot-notify');
 const { getActiveWebBuildId } = require('./web-version');
 
 const {
@@ -41,6 +42,7 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
                 adminLogger.warn('登录失败', { username, error: result.error, ip: clientIp });
                 securityStore.touchIp(clientIp, { fail: true });
                 securityStore.log({ type: 'login_failed', level: 'warn', ip: clientIp, userId: 'admin', username: String(username), role: 'admin', detail: `超级管理员登录失败：${result.message || result.error}` });
+                void botNotify.recordLoginFailure(clientIp, String(username));
                 return res.status(statusCode).json({
                     ok: false,
                     error: result.message,
@@ -70,6 +72,7 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
             adminLogger.warn('用户登录失败', { username, error: userResult.errorType, ip: clientIp });
             securityStore.touchIp(clientIp, { fail: true });
             securityStore.log({ type: 'login_failed', level: 'warn', ip: clientIp, username: String(username), role: 'user', detail: `用户登录失败：${userResult.message || userResult.error || '用户名或密码错误'}` });
+            void botNotify.recordLoginFailure(clientIp, String(username));
             return res.status(401).json({
                 ok: false,
                 error: userResult.message || userResult.error || '用户名或密码错误',

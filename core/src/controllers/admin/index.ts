@@ -18,7 +18,9 @@ const { mountAuthRoutes } = require('./auth-routes');
 const { mountAccountRoutes } = require('./account-routes');
 const { mountUserRoutes } = require('./user-routes');
 const { mountSecurityRoutes } = require('./security-routes');
+const { mountNotifyRoutes } = require('./notify-routes');
 const securityStore = require('../../models/security-store');
+const botNotify = require('../../services/bot-notify');
 const { getClientIp } = require('./middleware');
 const { mountFarmRoutes } = require('./farm-routes');
 const { mountFriendRoutes } = require('./friend-routes');
@@ -80,6 +82,13 @@ function startAdminServer(dataProvider: any): void {
             const ip = getClientIp(req);
             if (securityStore.isBlocked(ip)) {
                 securityStore.hitBlocked(ip, req.path);
+                void botNotify.notifyEvent('security', {
+                    title: '安全告警 · 封禁 IP 尝试访问',
+                    content: `被封禁的 IP ${ip} 正在尝试访问面板（${String(req.method || '')} ${String(req.path || '').slice(0, 80)}）。`,
+                    key: `blocked:${ip}`,
+                    throttleMs: 60 * 60 * 1000,
+                    label: '安全告警',
+                });
                 return res.status(403).json({ ok: false, error: '当前 IP 已被封禁，请联系管理员', errorType: 'ip_blocked' });
             }
             securityStore.touchIp(ip);
@@ -167,6 +176,17 @@ function startAdminServer(dataProvider: any): void {
     mountAuthRoutes(app, ctx);
     mountUserRoutes(app, ctx);
     mountSecurityRoutes(app, ctx);
+    mountNotifyRoutes(app, ctx);
+
+    // QQ 机器人事件通知：每日播报/到期提醒依赖账号实时状态，这里把状态查询接入并启动定时器
+    botNotify.setStatusProvider((accountId: string) => {
+        try {
+            return ctx && ctx.provider && typeof ctx.provider.getStatus === 'function' ? ctx.provider.getStatus(accountId) : null;
+        } catch {
+            return null;
+        }
+    });
+    botNotify.startScheduler();
     mountWxLoginRoutes(app, ctx);
     mountQqLoginRoutes(app, ctx);
     mountFarmRoutes(app, ctx);

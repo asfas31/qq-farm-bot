@@ -61,7 +61,7 @@ function mountUserRoutes(app: Application, ctx: AdminContext): void {
                 role: 'user',
                 ip: regIp,
             });
-            ctx.tokens.add(session.token);
+            // 普通用户会话只存 sessions.json，不进 ctx.tokens（上限 32 条的管理员令牌集合，混入会把管理员挤掉线）
             securityStore.touchIp(regIp, { username: created.user.username, login: true });
             securityStore.log({ type: 'register', level: 'info', ip: regIp, userId: created.user.id, username: created.user.username, role: 'user', detail: `卡密注册成功（+${checked.key.days} 天）` });
             return res.json({

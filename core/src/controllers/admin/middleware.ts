@@ -43,13 +43,19 @@ const issueToken = (): string => crypto.randomBytes(24).toString('hex');
 function createAuthRequired(ctx: AdminContext) {
     return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
         const token = String(req.headers['x-admin-token'] || '');
-        if (!token || !ctx.tokens.has(token)) {
+        if (!token) {
             res.status(401).json({ ok: false, error: 'Unauthorized' });
             return;
         }
         const session = userStore.getSession(token);
         if (!session) {
             try { ctx.tokens.delete(token); } catch {}
+            res.status(401).json({ ok: false, error: 'Unauthorized' });
+            return;
+        }
+        // 管理员会话同时受 ctx.tokens（持久化 32 条上限）约束；普通用户会话以 sessions.json 为准，
+        // 不进 ctx.tokens，避免大量用户登录把管理员和其他用户挤下线。
+        if (session.role === 'admin' && !ctx.tokens.has(token)) {
             res.status(401).json({ ok: false, error: 'Unauthorized' });
             return;
         }

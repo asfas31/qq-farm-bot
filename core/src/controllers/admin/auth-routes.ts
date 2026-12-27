@@ -83,7 +83,8 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
             role: 'user',
             ip: clientIp,
         }).token;
-        ctx.tokens.add(userToken);
+        // 普通用户会话只存 sessions.json，不放进 ctx.tokens：
+        // ctx.tokens 是上限 32 条的持久化管理员令牌集合（session-tokens.ts），用户登录塞进去会把管理员/其他用户挤掉线。
         adminLogger.info('用户登录成功', { username: userResult.user.username, ip: clientIp });
         securityStore.touchIp(clientIp, { username: userResult.user.username, login: true });
         securityStore.log({ type: 'login_success', level: 'info', ip: clientIp, userId: userResult.user.id, username: userResult.user.username, role: 'user', detail: '用户登录成功' });

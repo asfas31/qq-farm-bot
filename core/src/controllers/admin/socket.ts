@@ -91,11 +91,15 @@ function setupSocketIO(ctx: AdminContext): void {
             ? String(socket.handshake.headers['x-admin-token'])
             : '';
         const token = authToken || headerToken;
-        if (!token || !ctx.tokens.has(token)) {
+        if (!token) {
             return next(new Error('Unauthorized'));
         }
         const session = userStore.getSession(token);
         if (!session) {
+            return next(new Error('Unauthorized'));
+        }
+        // 管理员额外受 ctx.tokens 约束；普通用户以 sessions.json 为准（不进上限 32 条的 ctx.tokens）
+        if (session.role === 'admin' && !ctx.tokens.has(token)) {
             return next(new Error('Unauthorized'));
         }
         socket.data.adminToken = token;
@@ -160,7 +164,8 @@ function setupSocketIO(ctx: AdminContext): void {
         socket.emit('ready', { ok: true, ts: Date.now(), webBuildId: getActiveWebBuildId() });
 
         socket.on('subscribe', (payload: any) => {
-            if (!ctx.tokens.has(socket.data.adminToken)) return socket.disconnect(true);
+            if (!userStore.getSession(socket.data.adminToken)) return socket.disconnect(true);
+            if (socket.data.auth?.role === 'admin' && !ctx.tokens.has(socket.data.adminToken)) return socket.disconnect(true);
             const body = (payload && typeof payload === 'object') ? payload : {};
             applySocketSubscription(ctx, socket, body.accountId || '');
         });

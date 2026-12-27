@@ -34,9 +34,10 @@ const {
 function resolveOptionalAuth(ctx: AdminContext, req: Request): { userId: string, username: string, role: 'admin' | 'user' } | null {
     try {
         const token = String(req.headers['x-admin-token'] || '');
-        if (!token || !ctx.tokens.has(token)) return null;
+        if (!token) return null;
         const session = userStore.getSession(token);
         if (!session) return null;
+        if (session.role === 'admin' && !ctx.tokens.has(token)) return null;
         return { userId: String(session.userId), username: String(session.username), role: session.role === 'admin' ? 'admin' : 'user' };
     } catch {
         return null;

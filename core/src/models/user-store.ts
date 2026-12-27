@@ -359,9 +359,89 @@ function revokeRoleSessions(role: 'admin' | 'user'): void {
     if (changed) saveSessions();
 }
 
+// ---------------- 用户自己的推送配置（下线/上线/登录失效/神秘商人等） ----------------
+// 每个普通用户自己的推送渠道与开关存在 users.json 对应用户的 pushConfig 字段里；
+// 管理员仍使用全局 store.json 的 offlineReminder。两者结构兼容，前端「离线提醒」卡片通用。
+const { readPushChannels, singlePushChannel, isPushChannelConfigured } = require('../config/push-channels');
+const DEFAULT_USER_PUSH_TYPES: Record<string, boolean> = {
+    offline: true,
+    mysteryArrival: true,
+    mysteryPurchase: true,
+    online: true,
+    codeInvalid: true,
+};
+
+function normalizeUserPushConfig(raw: any): any {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const channels = readPushChannels(src);
+    const primary = channels.find((entry: any) => entry.enabled);
+    const types: Record<string, boolean> = { ...DEFAULT_USER_PUSH_TYPES };
+    if (src.notificationTypes && typeof src.notificationTypes === 'object') {
+        for (const key of Object.keys(types)) {
+            if (typeof src.notificationTypes[key] === 'boolean') types[key] = src.notificationTypes[key];
+        }
+    }
+    let offlineDeleteSec = Number.parseInt(src.offlineDeleteSec, 10);
+    if (!Number.isFinite(offlineDeleteSec) || offlineDeleteSec < 0) offlineDeleteSec = 0;
+    const title = src.title !== undefined && src.title !== null ? (String(src.title).trim() || '账号下线提醒') : '账号下线提醒';
+    const msg = src.msg !== undefined && src.msg !== null ? (String(src.msg).trim() || '账号下线') : '账号下线';
+    return {
+        notificationTypes: types,
+        channels,
+        channel: primary?.channel || 'webhook',
+        endpoint: primary?.endpoint || '',
+        token: primary?.token || '',
+        secret: primary?.secret || '',
+        title,
+        msg,
+        offlineDeleteSec,
+    };
+}
+
+function getUserPushConfig(userId: string): any | null {
+    const user = findById(userId);
+    if (!user) return null;
+    return normalizeUserPushConfig(user.pushConfig);
+}
+
+function setUserPushConfig(userId: string, cfg: any): { ok: boolean, error?: string, config?: any } {
+    const user = findById(userId);
+    if (!user) return { ok: false, error: '用户不存在' };
+    const current = normalizeUserPushConfig(user.pushConfig);
+    const patch = cfg && typeof cfg === 'object' ? cfg : {};
+    let channels: any[] = Array.isArray(patch.channels) ? patch.channels : current.channels;
+    // 与全局 setOfflineReminder 相同的单渠道更新语义：表单只改 channel/endpoint/token/secret 时替换对应渠道
+    if (!Array.isArray(patch.channels) && ['channel', 'endpoint', 'token', 'secret'].some(key => Object.hasOwn(patch, key))) {
+        const selected = singlePushChannel(current, patch);
+        const configured = isPushChannelConfigured(selected);
+        const changed = selected.channel !== current.channel || selected.endpoint !== current.endpoint
+            || selected.token !== current.token || selected.secret !== current.secret;
+        channels = current.channels;
+        if (changed) {
+            channels = current.channels.filter((entry: any) => entry.channel !== selected.channel);
+            if (selected.channel !== current.channel && configured) {
+                channels = channels.map((entry: any) => entry.channel === current.channel ? { ...entry, enabled: false } : entry);
+            }
+            if (configured) channels.unshift(selected);
+        }
+    }
+    const next = normalizeUserPushConfig({
+        ...current,
+        ...patch,
+        channels,
+        notificationTypes: { ...current.notificationTypes, ...(patch.notificationTypes && typeof patch.notificationTypes === 'object' ? patch.notificationTypes : {}) },
+    });
+    user.pushConfig = next;
+    saveUsers();
+    return { ok: true, config: next };
+}
+
 module.exports = {
     USERNAME_RE,
     MIN_PASSWORD_LEN,
+    normalizeUserPushConfig,
+    getUserPushConfig,
+    setUserPushConfig,
     publicUser,
     getPublicUser,
     findById,

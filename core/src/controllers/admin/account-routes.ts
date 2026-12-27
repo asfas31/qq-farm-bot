@@ -9,6 +9,7 @@ export {};
  */
 
 const store = require('../../models/store');
+const userStore = require('../../models/user-store');
 const { readLedger } = require('../../services/currency-ledger');
 const { readFarmLedger, readRanchLedger } = require('../../services/operation-ledger');
 const { peekCredentialTicket, consumeCredentialTicket } = require('./wx-login-routes');
@@ -436,6 +437,16 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
         return '';
     }
 
+    // 离线提醒/推送配置按角色隔离：管理员改全局 store.offlineReminder；普通用户只改自己 user.pushConfig，
+    // 其名下账号的下线/上线/登录失效/神秘商人通知也只发到用户自己的渠道。
+    function reminderConfigFor(req: Request): any {
+        const auth = getAuth(req);
+        if (auth && auth.role === 'user') {
+            return userStore.getUserPushConfig(auth.userId) || userStore.normalizeUserPushConfig({});
+        }
+        return store.getOfflineReminder();
+    }
+
     app.post('/api/settings/offline-reminder', (req: Request, res: Response) => {
         try {
             const body = req.body || {};
@@ -445,22 +456,34 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
                     return res.status(400).json({ ok: false, error: '通知类型的开关值无效' });
                 }
             }
+            const auth = getAuth(req);
+            const isUserRole = !!(auth && auth.role === 'user');
+            const savedConfig = reminderConfigFor(req);
+            // 前端表单保存时会把旧的 channels 数组连同改过的 channel/endpoint/token/secret 一起带上来：
+            // 单渠道字段才是用户刚改的内容，去掉 channels 让保存走「单渠道替换」分支，否则新凭据会被旧数组盖回去。
+            const singleEdit = ['channel', 'endpoint', 'token', 'secret'].some(key => Object.hasOwn(body, key)) && !Object.hasOwn(body, 'enabled');
+            const payload: any = { ...body };
+            if (singleEdit && Array.isArray(body.channels)) delete payload.channels;
             let error = '';
-            if (Object.hasOwn(body, 'channels')) {
-                error = channelListError(body.channels);
-            } else if (Object.hasOwn(body, 'enabled')) {
-                if (typeof body.enabled !== 'boolean' || !body.channel) {
+            if (Object.hasOwn(payload, 'channels')) {
+                error = channelListError(payload.channels);
+            } else if (Object.hasOwn(payload, 'enabled')) {
+                if (typeof payload.enabled !== 'boolean' || !payload.channel) {
                     error = '请指定要修改的渠道和启用状态';
                 } else {
-                    error = pushChannelError(singlePushChannel(store.getOfflineReminder(), body), body.enabled);
+                    error = pushChannelError(singlePushChannel(savedConfig, payload), payload.enabled);
                 }
-            } else if (['channel', 'endpoint', 'token', 'secret'].some(key => Object.hasOwn(body, key))) {
-                const saved = store.getOfflineReminder();
-                const entry = singlePushChannel(saved, body);
-                error = pushChannelError(entry, entry.channel !== saved.channel);
+            } else if (['channel', 'endpoint', 'token', 'secret'].some(key => Object.hasOwn(payload, key))) {
+                const entry = singlePushChannel(savedConfig, payload);
+                error = pushChannelError(entry, entry.channel !== savedConfig.channel);
             }
             if (error) return res.status(400).json({ ok: false, error });
-            res.json({ ok: true, data: store.setOfflineReminder(body) });
+            if (isUserRole) {
+                const result = userStore.setUserPushConfig(auth!.userId, payload);
+                if (!result.ok) return res.status(400).json({ ok: false, error: result.error || '保存失败' });
+                return res.json({ ok: true, data: result.config });
+            }
+            res.json({ ok: true, data: store.setOfflineReminder(payload) });
         } catch (e: any) {
             handleApiError(res, e);
         }
@@ -470,7 +493,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
     app.post('/api/settings/offline-reminder/test', async (req: Request, res: Response) => {
         try {
             const body = req.body || {};
-            const saved = store.getOfflineReminder();
+            const saved = reminderConfigFor(req);
             const single = ['channel', 'endpoint', 'token', 'secret'].some(key => Object.hasOwn(body, key));
             let targets: OfflineReminderChannel[];
             if (single) {
@@ -539,9 +562,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             const autoAcceptHarvestStealHarvest = id && (typeof store.getAutoAcceptHarvestStealHarvest === 'function') ? store.getAutoAcceptHarvestStealHarvest(id) : 8;
             const autoAcceptHarvestStealSteal = id && (typeof store.getAutoAcceptHarvestStealSteal === 'function') ? store.getAutoAcceptHarvestStealSteal(id) : 1;
             const ui = store.getUI();
-            const offlineReminder = store.getOfflineReminder
-                ? store.getOfflineReminder()
-                : { channel: 'webhook', endpoint: '', token: '', secret: '', title: '账号下线提醒', msg: '账号下线', offlineDeleteSec: 0 };
+            const offlineReminder = reminderConfigFor(req);
             res.json({ ok: true, data: { ...accountConfig, intervals, strategy, preferredSeed, friendQuietHours, automation, autoCodeRefresh, emailClaimHour, stealDelaySeconds, stealBlacklist, stealMatureDelayMinutes, plantOrderRandom, plantDelaySeconds, fertilizerBuyOrganicCount, fertilizerBuyOrganicThresholdHours, fertilizerBuyNormalCount, fertilizerBuyNormalThresholdHours, fertilizerBuyCheckIntervalMinutes, bagSeedPriority, bagSeedMultiLandReservationEnabled, bagSeedLandTypes, bagSeedFallbackStrategy, autoAcceptFriendMinLevel, autoAcceptRequireOwnLevel, autoAcceptHarvestStealEnabled, autoAcceptHarvestStealHarvest, autoAcceptHarvestStealSteal, ui, offlineReminder } });
         } catch (e: any) {
             handleApiError(res, e);
@@ -703,23 +724,28 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
         }
     });
     // QQ 机器人扫码绑定：官方 connector 直接拿 AppID / AppSecret / 扫码者 OpenID
-    app.post('/api/settings/qqbot/qr/start', async (_req: Request, res: Response) => {
+    // 每个登录用户（管理员 key=admin，普通用户 key=user:<id>）各自独立扫码会话，互不串号
+    function qqBindKey(req: Request): string {
+        const auth = getAuth(req);
+        return auth && auth.role === 'user' ? `user:${auth.userId}` : 'admin';
+    }
+    app.post('/api/settings/qqbot/qr/start', async (req: Request, res: Response) => {
         try {
-            res.json({ ok: true, data: await qqbotBind.start('admin') });
+            res.json({ ok: true, data: await qqbotBind.start(qqBindKey(req)) });
         } catch (e: any) {
             handleApiError(res, e);
         }
     });
-    app.get('/api/settings/qqbot/qr/state', (_req: Request, res: Response) => {
+    app.get('/api/settings/qqbot/qr/state', (req: Request, res: Response) => {
         try {
-            res.json({ ok: true, data: qqbotBind.snapshot('admin') });
+            res.json({ ok: true, data: qqbotBind.snapshot(qqBindKey(req)) });
         } catch (e: any) {
             handleApiError(res, e);
         }
     });
-    app.post('/api/settings/qqbot/qr/cancel', (_req: Request, res: Response) => {
+    app.post('/api/settings/qqbot/qr/cancel', (req: Request, res: Response) => {
         try {
-            qqbotBind.cancel('admin');
+            qqbotBind.cancel(qqBindKey(req));
             res.json({ ok: true });
         } catch (e: any) {
             handleApiError(res, e);

@@ -379,6 +379,9 @@ onMounted(async () => {
               保存离线设置
             </BaseButton>
           </div>
+          <p v-if="!userStore.isAdmin" class="rounded-lg bg-[color-mix(in_srgb,var(--theme-primary)_8%,transparent)] px-3 py-2 text-xs text-[var(--text-3)]">
+            这里的推送设置只属于你自己：你名下账号的<b>下线、上线、登录失效、神秘商人</b>提醒会发到你在这里绑定的渠道（例如扫码绑定你自己的 QQ 官方机器人），不会发给管理员，也不影响其他用户。账号即将到期时也会在这里提醒你。
+          </p>
           <OfflineReminderCard
             v-model:config="localOffline"
             :channel-options="channelOptions"

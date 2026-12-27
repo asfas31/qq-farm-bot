@@ -103,6 +103,83 @@ async function notifyEvent(event: string, opts: NotifyEventOptions): Promise<boo
     }
 }
 
+// ---------------- 普通用户自己的推送（按账号归属路由） ----------------
+function resolveAccountOwner(accountId: string): string {
+    try {
+        const data = store.getAccounts ? store.getAccounts() : null;
+        const acc = (data?.accounts || []).find((item: any) => String(item?.id) === String(accountId));
+        if (acc && acc.ownerId) return String(acc.ownerId);
+    } catch {}
+    return 'admin';
+}
+
+function enabledChannelsOf(cfg: any): any[] {
+    return Array.isArray(cfg?.channels) ? cfg.channels.filter((entry: any) => entry && entry.enabled) : [];
+}
+
+/** 通过某个用户自己的推送渠道（他在「离线设置」里配置的）发送消息 */
+async function sendToUserChannels(userId: string, title: string, content: string, label = '用户通知'): Promise<{ ok: boolean, msg?: string }> {
+    const cfg = userStore.getUserPushConfig(String(userId));
+    if (!cfg) return { ok: false, msg: '用户不存在' };
+    const targets = enabledChannelsOf(cfg);
+    if (!targets.length) return { ok: false, msg: '用户未配置推送渠道' };
+    try {
+        const results = await sendPushChannels(targets, { title, content });
+        const ok = results.some((r: any) => r && r.ok);
+        if (ok) {
+            logger.info(`${label}（用户#${userId}）：发送成功 ${title}`);
+            return { ok: true };
+        }
+        const msg = results.map((r: any) => `${r?.channel || ''}: ${r?.msg || ''}`).join('；');
+        logger.warn(`${label}（用户#${userId}）：发送失败 ${msg}`);
+        return { ok: false, msg };
+    } catch (e: any) {
+        const msg = String(e?.message || e || '发送异常');
+        logger.warn(`${label}（用户#${userId}）：发送异常 ${msg}`);
+        return { ok: false, msg };
+    }
+}
+
+/** 给指定用户本人推一条消息（带去重限频），不经过管理员的事件开关 */
+async function notifyUserEvent(userId: string, opts: { title: string, content: string, key?: string, throttleMs?: number, label?: string }): Promise<boolean> {
+    try {
+        const now = Date.now();
+        const key = `user:${userId}:${String(opts.key || 'event')}`;
+        const throttle = Math.max(0, Number(opts.throttleMs) || 0);
+        if (throttle > 0 && now - (lastSent.get(key) || 0) < throttle) return false;
+        lastSent.set(key, now);
+        const res = await sendToUserChannels(userId, opts.title, opts.content, opts.label || '用户通知');
+        return res.ok;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * 账号级事件（上线 / 登录失效）按账号归属路由：
+ *   - 管理员名下账号 → 走管理员 qqbot 事件通知（受 notify-settings 开关控制）
+ *   - 普通用户名下账号 → 发到该用户自己的推送渠道（受其 pushConfig.notificationTypes 控制，默认开）
+ */
+async function notifyAccountEvent(accountId: string, event: 'online' | 'codeInvalid', opts: { title: string, content: string, throttleMs?: number }): Promise<boolean> {
+    const ownerId = resolveAccountOwner(accountId);
+    if (ownerId === 'admin') {
+        return notifyEvent(event, { ...opts, key: `${event}:${accountId}`, label: event === 'online' ? '上线通知' : '登录失效提醒' });
+    }
+    try {
+        const cfg = userStore.getUserPushConfig(ownerId);
+        if (!cfg) return false;
+        if (cfg.notificationTypes && cfg.notificationTypes[event] === false) return false;
+        if (!enabledChannelsOf(cfg).length) return false;
+        return await notifyUserEvent(ownerId, {
+            ...opts,
+            key: `${event}:${accountId}`,
+            label: event === 'online' ? '上线通知' : '登录失效提醒',
+        });
+    } catch {
+        return false;
+    }
+}
+
 // 登录失败按 IP 聚合：10 分钟内 >= 5 次推一条安全告警（同一 IP 30 分钟最多一条）
 const loginFailWindow = new Map<string, number[]>();
 async function recordLoginFailure(ip: string, username: string): Promise<void> {
@@ -207,6 +284,14 @@ async function checkExpiringUsers(cfg: any, today: string): Promise<void> {
             throttleMs: 20 * 3600 * 1000,
             label: '到期提醒',
         });
+        // 同时提醒用户本人（发到他自己配置的推送渠道；没配置就跳过）
+        await notifyUserEvent(String(user.id), {
+            title: '账号即将到期提醒',
+            content: `你的账号 ${user.username} 将在约 ${hours} 小时后到期（${fmtTime(Number(user.expiresAt))}），到期后请使用新卡密续期。`,
+            key: `expire:${today}`,
+            throttleMs: 20 * 3600 * 1000,
+            label: '到期提醒',
+        });
     }
 }
 
@@ -244,6 +329,9 @@ module.exports = {
     qqbotChannelStatus,
     sendBotText,
     notifyEvent,
+    notifyAccountEvent,
+    notifyUserEvent,
+    sendToUserChannels,
     recordLoginFailure,
     buildDigest,
     tick,

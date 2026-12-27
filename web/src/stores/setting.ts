@@ -402,7 +402,8 @@ export const useSettingStore = defineStore('setting', () => {
     try {
       const { data } = await api.post('/api/settings/offline-reminder', config)
       if (data && data.ok) {
-        settings.value.offlineReminder = normalizeOfflineReminder(config)
+        // 以服务端规范化后的结果为准（channels 等字段会被服务端按单渠道修改重算）
+        settings.value.offlineReminder = normalizeOfflineReminder((data && data.data) || config)
         return { ok: true }
       }
       return { ok: false, error: '保存失败' }

@@ -2,6 +2,7 @@ import type { PushNotification } from '../config/notification-types';
 import { normalizeNotificationTypes } from '../config/notification-types';
 import { readPushChannels } from '../config/push-channels';
 const { sendPushChannels } = require('../services/push');
+const userStore = require('../models/user-store');
 
 interface ReloginReminderOptions {
     store: any;
@@ -25,14 +26,32 @@ function createReloginReminderService(options: ReloginReminderOptions) {
         return sec === 0 ? Infinity : sec * 1000;
     }
 
+    /**
+     * 解析某个账号该用谁的提醒配置：
+     *   - 管理员名下账号（ownerId 缺省/为 admin）→ 全局 store.offlineReminder
+     *   - 普通用户名下账号 → 该用户自己的 user.pushConfig（各自绑定的 QQ 机器人/渠道），没配就是 null（不推、不回落管理员）
+     */
+    function resolveReminderConfig(accountId: string): any | null {
+        const id = String(accountId || '').trim();
+        let ownerId = 'admin';
+        try {
+            const data = store.getAccounts ? store.getAccounts() : null;
+            const acc = (data?.accounts || []).find((item: any) => String(item?.id) === id);
+            if (acc && acc.ownerId) ownerId = String(acc.ownerId);
+        } catch {}
+        if (ownerId && ownerId !== 'admin') return userStore.getUserPushConfig(ownerId);
+        return store.getOfflineReminder ? store.getOfflineReminder() : null;
+    }
+
     async function sendConfiguredPush(payload: { candidates?: PushNotification[]; title?: string; content?: string; accountId?: string; accountName?: string; logLabel?: string } = {}): Promise<void> {
-        const cfg = store.getOfflineReminder();
+        const accountId = String(payload.accountId || '').trim();
+        const accountName = String(payload.accountName || '').trim();
+        const cfg = resolveReminderConfig(accountId);
+        if (!cfg) return; // 普通用户账号但该用户还没配置推送渠道：静默跳过
         const enabled = normalizeNotificationTypes(cfg?.notificationTypes);
         // 同一轮仅发送第一条允许的提醒，优先保留原有的合并购买消息。
         const notification = payload.candidates ? payload.candidates.find(item => item && enabled[item.type] === true) : payload;
         if (!notification) return;
-        const accountId = String(payload.accountId || '').trim();
-        const accountName = String(payload.accountName || '').trim();
         const baseTitle = String(notification.title || '').trim();
         const content = String(notification.content || '').trim();
         const title = accountName ? `${baseTitle} ${accountName}` : baseTitle;
@@ -64,11 +83,8 @@ function createReloginReminderService(options: ReloginReminderOptions) {
             const accountName = String(payload.accountName || '').trim();
             const reason = String(payload.reason || 'unknown');
 
-            const cfg = store.getOfflineReminder ? store.getOfflineReminder() : null;
-            if (!cfg) {
-                log('错误', '未找到下线提醒配置');
-                return;
-            }
+            const cfg = resolveReminderConfig(accountId);
+            if (!cfg) return; // 普通用户账号且该用户未配置推送渠道：不提醒
 
             if (cfg.notificationTypes?.offline === false) return;
             log('系统', `触发下线提醒: 账号=${accountName || accountId}, 原因=${reason}`, { accountId, accountName, reason });

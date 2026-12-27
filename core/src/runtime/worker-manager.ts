@@ -385,12 +385,10 @@ function createWorkerManager(options: WorkerManagerOptions) {
                     const info = (worker.status && worker.status.status) || {};
                     const nick = String(info.name || worker.name || '').trim();
                     const lvl = Number(info.level) > 0 ? ` Lv.${Number(info.level)}` : '';
-                    void botNotify.notifyEvent('online', {
+                    void botNotify.notifyAccountEvent(accountId, 'online', {
                         title: `账号已上线：${worker.name}`,
                         content: `账号 ${worker.name} 已成功连接服务器${nick ? `（${nick}${lvl}）` : ''}，自动任务开始运行。`,
-                        key: `online:${accountId}`,
                         throttleMs: 3000,
-                        label: '上线通知',
                     });
                 }
             } else if (!worker.stopping) {
@@ -459,12 +457,10 @@ function createWorkerManager(options: WorkerManagerOptions) {
                     accountId,
                     worker.name,
                 );
-                void botNotify.notifyEvent('codeInvalid', {
+                void botNotify.notifyAccountEvent(accountId, 'codeInvalid', {
                     title: `登录失效：${worker.name}`,
                     content: `账号 ${worker.name} 的登录 Code 已失效（WS 400），需要到面板更新 Code 或重新扫码登录。`,
-                    key: `codeInvalid:${accountId}`,
                     throttleMs: 10 * 60 * 1000,
-                    label: '登录失效提醒',
                 });
             }
         } else if (msg.type === 'account_kicked') {

@@ -259,6 +259,60 @@ function mountSecurityRoutes(app: Application, ctx: AdminContext): void {
             handleApiError(res, e);
         }
     });
+
+    // ---- 领取池：管理员把卡密放进/移出免费领取池；或把已领取的卡密重新放回领取池 ----
+    function maskCode(code: any): string {
+        const s = String(code || '');
+        return s.length > 8 ? `${s.slice(0, 4)}****${s.slice(-4)}` : s;
+    }
+
+    app.post('/api/admin/free-claim/pool/add', adminRequired, (req: Request, res: Response) => {
+        try {
+            const body = (req.body && typeof req.body === 'object') ? req.body : {};
+            const actor = adminActor(req);
+            const result = freeClaimStore.poolAdd(body.keyId, actor.username);
+            if (!result.ok) return res.status(400).json({ ok: false, error: result.error || '加入领取池失败' });
+            securityStore.log({
+                type: 'free_claim_pool_add', level: 'info', ip: getClientIp(req), userId: actor.userId, username: actor.username, role: 'admin',
+                detail: `卡密 ${maskCode(result.code)} 加入免费领取池${result.recycledRecords ? `（同时回收旧领取记录 ${result.recycledRecords} 条）` : ''}`,
+            });
+            res.json({ ok: true, data: freeClaimStore.adminOverview() });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+
+    app.post('/api/admin/free-claim/pool/remove', adminRequired, (req: Request, res: Response) => {
+        try {
+            const body = (req.body && typeof req.body === 'object') ? req.body : {};
+            const actor = adminActor(req);
+            const result = freeClaimStore.poolRemove(body.keyId);
+            if (!result.ok) return res.status(400).json({ ok: false, error: result.error || '移出领取池失败' });
+            securityStore.log({
+                type: 'free_claim_pool_remove', level: 'info', ip: getClientIp(req), userId: actor.userId, username: actor.username, role: 'admin',
+                detail: `卡密 ${maskCode(result.code)} 移出免费领取池`,
+            });
+            res.json({ ok: true, data: freeClaimStore.adminOverview() });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+
+    app.post('/api/admin/free-claim/pool/recycle', adminRequired, (req: Request, res: Response) => {
+        try {
+            const body = (req.body && typeof req.body === 'object') ? req.body : {};
+            const actor = adminActor(req);
+            const result = freeClaimStore.recycleRecord(body.recordId, actor.username);
+            if (!result.ok) return res.status(400).json({ ok: false, error: result.error || '重新加入领取池失败' });
+            securityStore.log({
+                type: 'free_claim_pool_recycle', level: 'info', ip: getClientIp(req), userId: actor.userId, username: actor.username, role: 'admin',
+                detail: `领取记录 #${String(body.recordId)} 已撤销，卡密 ${maskCode(result.code)} 重新加入免费领取池`,
+            });
+            res.json({ ok: true, data: freeClaimStore.adminOverview() });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
 }
 
 module.exports = { mountSecurityRoutes };

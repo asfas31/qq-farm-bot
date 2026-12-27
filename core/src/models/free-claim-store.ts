@@ -65,26 +65,124 @@ function normalizeConfig(raw: any): FreeClaimConfig {
     };
 }
 
-function load(): { nextId: number, config: FreeClaimConfig, records: any[] } {
+interface FreeClaimState {
+    nextId: number;
+    config: FreeClaimConfig;
+    records: any[];
+    /** 领取池：管理员预先放进来、等下一个领取者领取的卡密（按先后顺序发放） */
+    pool: Array<{ keyId: string, addedAt: number, addedBy: string }>;
+}
+
+function load(): FreeClaimState {
     try {
         if (fs.existsSync(FILE)) {
             const raw = JSON.parse(fs.readFileSync(FILE, 'utf8') || '{}');
             const records = Array.isArray(raw?.records) ? raw.records.filter((r: any) => r && r.code) : [];
+            const pool = Array.isArray(raw?.pool)
+                ? raw.pool.filter((p: any) => p && p.keyId).map((p: any) => ({ keyId: String(p.keyId), addedAt: Number(p.addedAt) || Date.now(), addedBy: String(p.addedBy || '') }))
+                : [];
             const maxId = records.reduce((m: number, r: any) => Math.max(m, Number(r.id) || 0), 0);
             return {
                 nextId: Math.max(Number(raw?.nextId) || 1, maxId + 1),
                 config: normalizeConfig(raw?.config),
                 records,
+                pool,
             };
         }
     } catch {}
-    return { nextId: 1, config: { ...DEFAULT_CONFIG }, records: [] };
+    return { nextId: 1, config: { ...DEFAULT_CONFIG }, records: [], pool: [] };
 }
 
-let cache: { nextId: number, config: FreeClaimConfig, records: any[] } | null = null;
-function data(): { nextId: number, config: FreeClaimConfig, records: any[] } {
+let cache: FreeClaimState | null = null;
+function data(): FreeClaimState {
     if (!cache) cache = load();
     return cache;
+}
+
+// ---------------- 领取池辅助 ----------------
+function findKeyById(keyId: string): any {
+    try {
+        const list = cardkeyStore.listKeys();
+        return (list?.keys || []).find((k: any) => String(k.id) === String(keyId)) || null;
+    } catch {
+        return null;
+    }
+}
+
+/** 卡密能否放进领取池 / 交给领取者：返回空串表示可用，否则返回原因 */
+function keyUnusableReason(key: any): string {
+    if (!key) return '对应卡密已被删除';
+    if (key.status === 'used') return '该卡密已被使用完（注册或续期已消耗）';
+    if (key.status === 'disabled') return '该卡密已停用';
+    if (key.status === 'expired') return '该卡密已过期';
+    if (key.status !== 'active') return '该卡密当前不可用';
+    return '';
+}
+
+function publicPool(): any[] {
+    return data().pool.map((item) => {
+        const key = findKeyById(item.keyId);
+        if (!key) return null;
+        return {
+            keyId: item.keyId,
+            code: key.code,
+            days: Number(key.days) || 0,
+            status: key.status,
+            usable: !keyUnusableReason(key),
+            note: key.note || '',
+            addedAt: item.addedAt,
+            addedBy: item.addedBy || '',
+        };
+    }).filter(Boolean);
+}
+
+/**
+ * 把一张卡密放进领取池（下一个领取者会直接领到它，而不是自动生成新卡密）。
+ * 同时回收这张卡密已有的免费领取记录（相当于「这张还没被用掉的卡又放回池里了」），避免重复占配额。
+ */
+function poolAdd(keyIdInput: any, addedBy: string = ''): { ok: boolean, error?: string, code?: string, recycledRecords?: number } {
+    const d = data();
+    const key = findKeyById(String(keyIdInput || ''));
+    if (!key) return { ok: false, error: '卡密不存在' };
+    const reason = keyUnusableReason(key);
+    if (reason) return { ok: false, error: reason + '，无法加入领取池' };
+    if (d.pool.some(p => p.keyId === String(key.id))) return { ok: false, error: '该卡密已在领取池中' };
+    const before = d.records.length;
+    d.records = d.records.filter(r => String(r.keyId) !== String(key.id));
+    d.pool.push({ keyId: String(key.id), addedAt: Date.now(), addedBy: String(addedBy || '') });
+    save();
+    return { ok: true, code: key.code, recycledRecords: before - d.records.length };
+}
+
+/** 把卡密从领取池移出 */
+function poolRemove(keyIdInput: any): { ok: boolean, error?: string, code?: string } {
+    const d = data();
+    const idx = d.pool.findIndex(p => p.keyId === String(keyIdInput || ''));
+    if (idx < 0) return { ok: false, error: '该卡密不在领取池中' };
+    const [removed] = d.pool.splice(idx, 1);
+    save();
+    const key = findKeyById(removed.keyId);
+    return { ok: true, code: key?.code || '' };
+}
+
+/**
+ * 领取记录 → 重新加入领取池：撤销这条领取记录（释放配额与 IP/用户限领计数），
+ * 并把对应的卡密放回领取池（仅当卡密还没被注册/续期使用掉）。
+ */
+function recycleRecord(recordIdInput: any, addedBy: string = ''): { ok: boolean, error?: string, code?: string } {
+    const d = data();
+    const idx = d.records.findIndex(r => String(r.id) === String(recordIdInput));
+    if (idx < 0) return { ok: false, error: '领取记录不存在' };
+    const record = d.records[idx];
+    const key = findKeyById(record.keyId);
+    const reason = keyUnusableReason(key);
+    if (reason) return { ok: false, error: reason + '，无法放回领取池' };
+    d.records.splice(idx, 1);
+    if (!d.pool.some(p => p.keyId === String(record.keyId))) {
+        d.pool.push({ keyId: String(record.keyId), addedAt: Date.now(), addedBy: String(addedBy || '') });
+    }
+    save();
+    return { ok: true, code: record.code };
 }
 
 function save(): void {
@@ -160,15 +258,29 @@ function claim(input: { ip: string, auth?: { userId: string, username: string, r
     if (!ev.canClaim) return { ok: false, error: ev.reason || '当前无法领取', errorType: ev.info.needLogin ? 'login_required' : ev.info.status };
     const d = data();
     const cfg = d.config;
-    const created = cardkeyStore.createKeys({
-        count: 1,
-        days: cfg.days,
-        maxUses: 1,
-        note: `免费领取活动${auth ? ` (${auth.username})` : ''}`,
-        createdBy: 'free-claim',
-    });
-    if (!created.ok || !created.keys || !created.keys[0]) return { ok: false, error: created.error || '生成卡密失败' };
-    const key = created.keys[0];
+    // 先看领取池里有没有可用卡密（顺带清掉池里已删除/已用完/停用/过期的）；池空再自动生成新卡密
+    let key: any = null;
+    let fromPool = false;
+    while (d.pool.length) {
+        const item = d.pool[0];
+        const pooled = findKeyById(item.keyId);
+        if (!pooled || keyUnusableReason(pooled)) { d.pool.shift(); continue; }
+        key = pooled;
+        fromPool = true;
+        d.pool.shift();
+        break;
+    }
+    if (!key) {
+        const created = cardkeyStore.createKeys({
+            count: 1,
+            days: cfg.days,
+            maxUses: 1,
+            note: `免费领取活动${auth ? ` (${auth.username})` : ''}`,
+            createdBy: 'free-claim',
+        });
+        if (!created.ok || !created.keys || !created.keys[0]) return { ok: false, error: created.error || '生成卡密失败' };
+        key = created.keys[0];
+    }
     const rec = {
         id: String(d.nextId++),
         at: Date.now(),
@@ -179,6 +291,7 @@ function claim(input: { ip: string, auth?: { userId: string, username: string, r
         keyId: String(key.id),
         code: String(key.code),
         days: Number(key.days) || cfg.days,
+        fromPool,
     };
     d.records.push(rec);
     if (d.records.length > MAX_RECORDS) d.records.splice(0, d.records.length - MAX_RECORDS);
@@ -210,6 +323,7 @@ function adminOverview(): any {
     const now = Date.now();
     const dayStart = new Date(now); dayStart.setHours(0, 0, 0, 0);
     const cfg = d.config;
+    const pool = publicPool();
     return {
         config: cfg,
         stats: {
@@ -217,7 +331,9 @@ function adminOverview(): any {
             remaining: Math.max(0, cfg.totalQuota - d.records.length),
             todayClaimed: d.records.filter(r => (Number(r.at) || 0) >= dayStart.getTime()).length,
             status: periodStatus(cfg, now),
+            poolCount: pool.length,
         },
+        pool,
         records: d.records.slice().sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0)).slice(0, 200),
     };
 }
@@ -228,4 +344,7 @@ module.exports = {
     updateConfig,
     resetRecords,
     adminOverview,
+    poolAdd,
+    poolRemove,
+    recycleRecord,
 };

@@ -184,7 +184,8 @@ async function clearLogs() {
 
 // ---------------- 免费领取活动 ----------------
 const freeRecords = ref<any[]>([])
-const freeStats = ref<any>({ claimed: 0, remaining: 0, todayClaimed: 0, status: 'disabled' })
+const freePool = ref<any[]>([])
+const freeStats = ref<any>({ claimed: 0, remaining: 0, todayClaimed: 0, status: 'disabled', poolCount: 0 })
 const freeLoading = ref(false)
 const freeSaving = ref(false)
 const freeForm = reactive({
@@ -228,6 +229,7 @@ function applyFreeOverview(d: any, opts: { keepForm?: boolean } = {}) {
     return
   freeStats.value = d.stats || freeStats.value
   freeRecords.value = d.records || []
+  freePool.value = Array.isArray(d.pool) ? d.pool : []
   const c = d.config
   if (c && !opts.keepForm) {
     applyingFree = true
@@ -296,6 +298,38 @@ async function resetFree() {
     await loadOverview()
   }
   catch (e: any) { toast.error(e?.response?.data?.error || e?.message || '重置失败') }
+}
+
+// 领取池操作（只刷新统计/记录/池，不动正在编辑的配置表单）
+function applyPoolResult(d: any) {
+  applyFreeOverview(d, { keepForm: freeDirty.value })
+}
+
+async function removeFromPool(item: any) {
+  try {
+    const { data } = await api.post('/api/admin/free-claim/pool/remove', { keyId: item.keyId })
+    if (!data?.ok)
+      throw new Error(data?.error || '移出失败')
+    applyPoolResult(data.data)
+    toast.success('已移出领取池')
+    await loadOverview()
+  }
+  catch (e: any) { toast.error(e?.response?.data?.error || e?.message || '移出领取池失败') }
+}
+
+async function recycleRecord(r: any) {
+  const tip = `把这条领取记录对应的卡密放回领取池？\n\n卡密：${r.code}\n领取人：${r.username || '游客'}（${r.ip || '—'}）\n\n该次领取会被撤销（释放配额和限领次数），卡密回到领取池等待下一位领取者；如果卡密已被注册/续期使用则不能放回。`
+  if (!window.confirm(tip))
+    return
+  try {
+    const { data } = await api.post('/api/admin/free-claim/pool/recycle', { recordId: r.id })
+    if (!data?.ok)
+      throw new Error(data?.error || '操作失败')
+    applyPoolResult(data.data)
+    toast.success('已重新加入领取池')
+    await loadOverview()
+  }
+  catch (e: any) { toast.error(e?.response?.data?.error || e?.message || '重新加入领取池失败') }
 }
 
 async function copyText(text: string) {
@@ -549,7 +583,7 @@ onMounted(() => { void loadOverview(); void loadIps() })
 
     <!-- 免费领取活动 -->
     <template v-else>
-      <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div class="grid grid-cols-2 gap-3 sm:grid-cols-5">
         <div class="ui-card rounded-lg p-3">
           <div class="text-xs text-gray-500">活动状态</div>
           <div class="text-xl font-semibold" :class="freeStats.status === 'active' ? 'text-emerald-600' : 'text-gray-500'">{{ FREE_STATUS[freeStats.status] || freeStats.status }}</div>
@@ -565,6 +599,10 @@ onMounted(() => { void loadOverview(); void loadIps() })
         <div class="ui-card rounded-lg p-3">
           <div class="text-xs text-gray-500">今日领取</div>
           <div class="text-xl font-semibold">{{ freeStats.todayClaimed ?? 0 }}</div>
+        </div>
+        <div class="ui-card rounded-lg p-3">
+          <div class="text-xs text-gray-500">领取池（待领取）</div>
+          <div class="text-xl font-semibold text-sky-600">{{ freeStats.poolCount ?? freePool.length }}</div>
         </div>
       </div>
 
@@ -620,8 +658,27 @@ onMounted(() => { void loadOverview(); void loadIps() })
         </div>
       </div>
 
+      <!-- 领取池：优先发放这里面的卡密，池空才自动生成新卡密 -->
+      <div class="ui-card rounded-lg p-4">
+        <h3 class="text-sm font-semibold">领取池（待被领取的卡密）</h3>
+        <p class="mb-2 mt-1 text-xs text-gray-500">
+          领取者会优先领到这里面的卡密（按加入顺序，已停用/过期/用完的会自动跳过），池空时才自动生成新卡密。
+          可在「卡密管理」把未使用的卡密点「加入领取池」；也可以点下方领取记录里的「重新加入领取池」，把已领取但还没被用掉的卡密放回池里。
+        </p>
+        <div v-if="freePool.length" class="flex flex-col gap-1 text-xs">
+          <div v-for="p in freePool" :key="p.keyId" class="flex flex-wrap items-center gap-2 rounded border border-gray-200 px-2 py-1.5 dark:border-gray-700">
+            <button type="button" class="font-mono hover:text-blue-600" title="点击复制" @click="copyText(p.code)">{{ p.code }}</button>
+            <span class="text-gray-500">{{ p.days }} 天</span>
+            <span class="rounded px-1.5 py-0.5" :class="p.usable ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-600'">{{ p.usable ? '可领取' : '已失效（领取时自动跳过）' }}</span>
+            <span class="text-gray-400">加入于 {{ fmt(p.addedAt) }}</span>
+            <button type="button" class="ml-auto text-red-600 hover:underline" @click="removeFromPool(p)">移出领取池</button>
+          </div>
+        </div>
+        <p v-else class="text-xs text-gray-400">领取池为空（领取时将自动生成新卡密）</p>
+      </div>
+
       <div class="ui-card overflow-auto rounded-lg p-0">
-        <table class="w-full min-w-[820px] text-sm">
+        <table class="w-full min-w-[920px] text-sm">
           <thead class="bg-gray-50 text-left text-xs text-gray-500 dark:bg-gray-800">
             <tr>
               <th class="px-3 py-2">领取时间</th>
@@ -629,6 +686,7 @@ onMounted(() => { void loadOverview(); void loadIps() })
               <th class="px-3 py-2">IP</th>
               <th class="px-3 py-2">天数</th>
               <th class="px-3 py-2">卡密（点击复制）</th>
+              <th class="px-3 py-2">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -640,9 +698,12 @@ onMounted(() => { void loadOverview(); void loadIps() })
               <td class="px-3 py-2 font-mono text-xs">
                 <button type="button" class="text-left hover:text-blue-600" title="点击复制" @click="copyText(r.code)">{{ r.code }}</button>
               </td>
+              <td class="px-3 py-2 text-xs">
+                <button type="button" class="whitespace-nowrap text-sky-600 hover:underline" title="撤销这次领取，并把这张卡密放回领取池（卡密需未使用）" @click="recycleRecord(r)">重新加入领取池</button>
+              </td>
             </tr>
             <tr v-if="!freeRecords.length">
-              <td colspan="5" class="px-3 py-8 text-center text-gray-400">暂无领取记录</td>
+              <td colspan="6" class="px-3 py-8 text-center text-gray-400">暂无领取记录</td>
             </tr>
           </tbody>
         </table>

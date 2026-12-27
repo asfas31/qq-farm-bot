@@ -11,6 +11,8 @@ const saving = ref(false)
 const testing = ref(false)
 const digesting = ref(false)
 const channel = ref<any>({ configured: false })
+// 最近一次「测试消息 / 播报预览」的结果，常驻显示在按钮下方（toast 一闪而过，失败原因要能一直看到）
+const notifyResult = ref<{ ok: boolean, title: string, message: string } | null>(null)
 
 const form = reactive({
   enabled: true,
@@ -82,12 +84,20 @@ async function sendTest() {
   testing.value = true
   try {
     const { data } = await api.post('/api/admin/notify/test', {}, { skipErrorToast: true } as any)
-    if (data?.data?.sent)
+    if (data?.data?.sent) {
+      notifyResult.value = { ok: true, title: '测试消息', message: data.data.message || '发送成功，请查看 QQ' }
       toast.success(data.data.message || '测试消息已发送')
-    else
+    }
+    else {
+      notifyResult.value = { ok: false, title: '测试消息', message: data?.data?.message || '发送失败：未配置 QQ 官方机器人渠道' }
       toast.error(data?.data?.message || '发送失败：未配置 QQ 官方机器人渠道')
+    }
   }
-  catch (e: any) { toast.error(e?.response?.data?.error || e?.message || '发送失败') }
+  catch (e: any) {
+    const msg = e?.response?.data?.error || e?.message || '发送失败'
+    notifyResult.value = { ok: false, title: '测试消息', message: msg }
+    toast.error(msg)
+  }
   finally { testing.value = false }
 }
 
@@ -95,12 +105,20 @@ async function sendDigest() {
   digesting.value = true
   try {
     const { data } = await api.post('/api/admin/notify/digest', {}, { skipErrorToast: true } as any)
-    if (data?.data?.sent)
+    if (data?.data?.sent) {
+      notifyResult.value = { ok: true, title: '播报预览', message: data.data.message || '发送成功，请查看 QQ' }
       toast.success(data.data.message || '播报已发送')
-    else
+    }
+    else {
+      notifyResult.value = { ok: false, title: '播报预览', message: data?.data?.message || '发送失败：未配置 QQ 官方机器人渠道' }
       toast.error(data?.data?.message || '发送失败：未配置 QQ 官方机器人渠道')
+    }
   }
-  catch (e: any) { toast.error(e?.response?.data?.error || e?.message || '发送失败') }
+  catch (e: any) {
+    const msg = e?.response?.data?.error || e?.message || '发送失败'
+    notifyResult.value = { ok: false, title: '播报预览', message: msg }
+    toast.error(msg)
+  }
   finally { digesting.value = false }
 }
 
@@ -114,7 +132,7 @@ onMounted(() => { void load() })
         <div class="i-carbon-send-alt" />
         QQ 机器人消息通知
       </h4>
-      <span v-if="channel.configured" class="rounded bg-emerald-50 px-1.5 py-0.5 text-xs text-emerald-700">已复用「离线提醒」里的 QQ 官方机器人渠道</span>
+      <span v-if="channel.configured" class="rounded bg-emerald-50 px-1.5 py-0.5 text-xs text-emerald-700">已复用「离线提醒」里的 QQ 官方机器人渠道<template v-if="channel.appIdTail">（AppID 尾号 {{ channel.appIdTail }}）</template></span>
       <span v-else class="rounded bg-amber-50 px-1.5 py-0.5 text-xs text-amber-700">未配置 QQ 官方机器人渠道</span>
     </div>
     <p class="mb-3 text-xs text-gray-500">
@@ -161,6 +179,26 @@ onMounted(() => { void load() })
       <BaseButton variant="primary" size="sm" :loading="saving" @click="save">保存通知设置</BaseButton>
       <BaseButton variant="secondary" size="sm" :loading="testing" @click="sendTest">发送测试消息</BaseButton>
       <BaseButton variant="secondary" size="sm" :loading="digesting" @click="sendDigest">立即发送播报预览</BaseButton>
+    </div>
+
+    <!-- 发送结果常驻显示：成功看 QQ；失败会给出腾讯接口的原始原因与处理建议 -->
+    <div
+      v-if="notifyResult"
+      role="status"
+      class="mt-3 rounded-lg px-3 py-2 text-xs"
+      :class="notifyResult.ok ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-600'"
+    >
+      <div class="font-medium">
+        {{ notifyResult.title }}：{{ notifyResult.ok ? '发送成功，请查看 QQ' : '发送失败' }}
+      </div>
+      <div class="mt-0.5 break-all">
+        {{ notifyResult.message }}
+      </div>
+      <div v-if="!notifyResult.ok" class="mt-1 leading-relaxed">
+        常见原因：上方「离线提醒 → QQ 官方机器人」里保存的凭据被腾讯拒绝（如 invalid appid or secret），或凭据已失效/被重置。
+        请在上方重新点「扫码获取 AppID / AppSecret」（或核对 AppID、AppSecret、推送目标），点「保存离线提醒设置」成功后再回来测试。
+        <template v-if="channel.appIdTail">当前使用的 AppID 尾号：{{ channel.appIdTail }}（重新扫码保存后尾号会变，可据此确认已更新）。</template>
+      </div>
     </div>
   </div>
 </template>

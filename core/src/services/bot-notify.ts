@@ -41,12 +41,13 @@ function getQQBotChannel(): any | null {
     }
 }
 
-function qqbotChannelStatus(): { configured: boolean, type?: string, sandbox?: boolean } {
+function qqbotChannelStatus(): { configured: boolean, type?: string, sandbox?: boolean, appIdTail?: string } {
     const ch = getQQBotChannel();
     if (!ch) return { configured: false };
     const ep = String(ch.endpoint || '');
     const type = ep.replace(/^sandbox@/, '').split(':')[0] || '';
-    return { configured: true, type, sandbox: ep.startsWith('sandbox@') };
+    const appIdTail = String(ch.token || '').slice(-4);
+    return { configured: true, type, sandbox: ep.startsWith('sandbox@'), appIdTail };
 }
 
 async function sendBotText(title: string, content: string, label = '机器人通知'): Promise<{ ok: boolean, msg?: string }> {

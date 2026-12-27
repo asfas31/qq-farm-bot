@@ -17,6 +17,9 @@ const { createAdminContext } = require('./context');
 const { mountAuthRoutes } = require('./auth-routes');
 const { mountAccountRoutes } = require('./account-routes');
 const { mountUserRoutes } = require('./user-routes');
+const { mountSecurityRoutes } = require('./security-routes');
+const securityStore = require('../../models/security-store');
+const { getClientIp } = require('./middleware');
 const { mountFarmRoutes } = require('./farm-routes');
 const { mountFriendRoutes } = require('./friend-routes');
 const { mountActivityCenterRoutes } = require('./activity-center-routes');
@@ -67,6 +70,20 @@ function startAdminServer(dataProvider: any): void {
         res.header('Access-Control-Max-Age', '86400');
 
         if (req.method === 'OPTIONS') return res.sendStatus(200);
+        next();
+    });
+
+    // 安全管理：被封禁的 IP 拦截在 /api 之外，同时记录每个 API 访问 IP 的活跃度
+    app.use((req: any, res: any, next: any) => {
+        if (!req.path.startsWith('/api')) return next();
+        try {
+            const ip = getClientIp(req);
+            if (securityStore.isBlocked(ip)) {
+                securityStore.hitBlocked(ip, req.path);
+                return res.status(403).json({ ok: false, error: '当前 IP 已被封禁，请联系管理员', errorType: 'ip_blocked' });
+            }
+            securityStore.touchIp(ip);
+        } catch {}
         next();
     });
 
@@ -149,6 +166,7 @@ function startAdminServer(dataProvider: any): void {
     // Mount route modules
     mountAuthRoutes(app, ctx);
     mountUserRoutes(app, ctx);
+    mountSecurityRoutes(app, ctx);
     mountWxLoginRoutes(app, ctx);
     mountQqLoginRoutes(app, ctx);
     mountFarmRoutes(app, ctx);

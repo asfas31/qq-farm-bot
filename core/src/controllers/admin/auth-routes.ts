@@ -8,6 +8,7 @@ const { getSchedulerRegistrySnapshot } = require('../../services/scheduler');
 const { createModuleLogger } = require('../../services/logger');
 const adminStore = require('../../models/admin-store');
 const userStore = require('../../models/user-store');
+const securityStore = require('../../models/security-store');
 const { getActiveWebBuildId } = require('./web-version');
 
 const {
@@ -31,12 +32,15 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
         }
 
         const clientIp = getClientIp(req);
+        securityStore.touchIp(clientIp, { username: String(username).slice(0, 64) });
         const adminInfo = adminStore.getAdminInfo();
         if (String(username) === String(adminInfo.username)) {
             const result = adminStore.validateAdmin(String(username), String(password), clientIp);
             if (result?.error) {
                 const statusCode = result.error === 'rate_limit' ? 429 : result.error === 'locked' ? 423 : 401;
                 adminLogger.warn('登录失败', { username, error: result.error, ip: clientIp });
+                securityStore.touchIp(clientIp, { fail: true });
+                securityStore.log({ type: 'login_failed', level: 'warn', ip: clientIp, userId: 'admin', username: String(username), role: 'admin', detail: `超级管理员登录失败：${result.message || result.error}` });
                 return res.status(statusCode).json({
                     ok: false,
                     error: result.message,
@@ -48,6 +52,8 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
             const token = session.token;
             ctx.tokens.add(token);
             adminLogger.info('超级管理员登录成功', { username: result.username, ip: clientIp });
+            securityStore.touchIp(clientIp, { username: result.username, login: true });
+            securityStore.log({ type: 'login_success', level: 'info', ip: clientIp, userId: 'admin', username: result.username, role: 'admin', detail: '超级管理员登录成功' });
             return res.json({
                 ok: true,
                 data: {
@@ -62,6 +68,8 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
         const userResult = userStore.validateUser(String(username), String(password), clientIp);
         if (!userResult.ok) {
             adminLogger.warn('用户登录失败', { username, error: userResult.errorType, ip: clientIp });
+            securityStore.touchIp(clientIp, { fail: true });
+            securityStore.log({ type: 'login_failed', level: 'warn', ip: clientIp, username: String(username), role: 'user', detail: `用户登录失败：${userResult.message || userResult.error || '用户名或密码错误'}` });
             return res.status(401).json({
                 ok: false,
                 error: userResult.message || userResult.error || '用户名或密码错误',
@@ -77,6 +85,8 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
         }).token;
         ctx.tokens.add(userToken);
         adminLogger.info('用户登录成功', { username: userResult.user.username, ip: clientIp });
+        securityStore.touchIp(clientIp, { username: userResult.user.username, login: true });
+        securityStore.log({ type: 'login_success', level: 'info', ip: clientIp, userId: userResult.user.id, username: userResult.user.username, role: 'user', detail: '用户登录成功' });
         return res.json({
             ok: true,
             data: {
@@ -101,18 +111,26 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
                 userStore.revokeRoleSessions('admin');
                 ctx.tokens.clear();
                 ctx.io?.disconnectSockets(true);
+                securityStore.log({ type: 'password_change', level: 'info', ip: getClientIp(req), userId: 'admin', username: auth.username, role: 'admin', detail: '超级管理员修改密码' });
+            } else {
+                securityStore.log({ type: 'password_change_failed', level: 'warn', ip: getClientIp(req), userId: 'admin', username: auth.username, role: 'admin', detail: `修改密码失败：${result.error || '原密码不正确'}` });
             }
             return res.json(result);
         }
         const result = userStore.changeUserPassword(auth.userId, String(oldPassword), String(newPassword));
-        if (!result.ok) return res.json(result);
+        if (!result.ok) {
+            securityStore.log({ type: 'password_change_failed', level: 'warn', ip: getClientIp(req), userId: auth.userId, username: auth.username, role: 'user', detail: `修改密码失败：${result.error || '原密码不正确'}` });
+            return res.json(result);
+        }
+        securityStore.log({ type: 'password_change', level: 'info', ip: getClientIp(req), userId: auth.userId, username: auth.username, role: 'user', detail: '用户修改密码' });
         userStore.revokeUserSessions(auth.userId);
         try { ctx.tokens.delete(String(req.headers['x-admin-token'] || '')); } catch {}
         return res.json({ ok: true });
     });
 
     app.use('/api', (req: Request, res: Response, next: any) => {
-        if (req.path === '/login' || req.path === '/game-version' || req.path === '/register') return next();
+        if (req.path === '/login' || req.path === '/game-version' || req.path === '/register'
+            || req.path === '/free-claim/info' || req.path === '/free-claim/claim') return next();
         return authRequired(req, res, next);
     });
 
@@ -161,6 +179,8 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
                 if (String((socket.data as any).adminToken || '') === String(token)) socket.disconnect(true);
             }
         }
+        const logoutAuth = getAuth(req);
+        securityStore.log({ type: 'logout', level: 'info', ip: getClientIp(req), userId: logoutAuth?.userId, username: logoutAuth?.username || '', role: logoutAuth?.role || '', detail: '退出登录' });
         res.json({ ok: true });
     });
 

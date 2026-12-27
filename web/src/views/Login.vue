@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/api'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -128,6 +128,63 @@ async function goHome() {
   await router.replace(redirect.startsWith('/') ? redirect : '/')
 }
 
+// ---------------- 免费领取卡密活动 ----------------
+const freeInfo = ref<any>(null)
+const freeClaiming = ref(false)
+const freeClaimedCode = ref('')
+const freeClaimError = ref('')
+const freeClaimRemaining = ref(0)
+const showFreeBlock = computed(() => !!freeInfo.value?.enabled)
+
+function fmtTime(ts: number) {
+  return ts ? new Date(ts).toLocaleString() : '不限'
+}
+
+async function loadFreeInfo() {
+  try {
+    const { data } = await api.get('/api/free-claim/info', { skipErrorToast: true } as any)
+    if (data?.ok && data.data)
+      freeInfo.value = data.data
+  }
+  catch {
+    // 活动接口失败不影响正常登录
+  }
+}
+
+async function claimFree() {
+  if (freeClaiming.value)
+    return
+  freeClaiming.value = true
+  freeClaimError.value = ''
+  try {
+    const { data } = await api.post('/api/free-claim/claim', {}, { skipErrorToast: true } as any)
+    if (!data?.ok || !data?.data?.code)
+      throw new Error(String(data?.error || '领取失败'))
+    freeClaimedCode.value = data.data.code
+    freeClaimRemaining.value = Number(data.data.remaining ?? 0)
+    regCardKey.value = data.data.code
+    regError.value = ''
+    mode.value = 'register'
+    void loadFreeInfo()
+  }
+  catch (error: any) {
+    freeClaimError.value = String(error?.response?.data?.error || error?.message || '领取失败，请稍后重试')
+  }
+  finally {
+    freeClaiming.value = false
+  }
+}
+
+async function copyFreeCode() {
+  try {
+    await navigator.clipboard.writeText(freeClaimedCode.value)
+  }
+  catch {
+    // 剪贴板不可用时卡密已展示在页面上，可手动复制
+  }
+}
+
+onMounted(() => { void loadFreeInfo() })
 onBeforeUnmount(() => clearInterval(countdown))
 </script>
 
@@ -149,6 +206,55 @@ onBeforeUnmount(() => clearInterval(countdown))
           </p>
         </div>
       </header>
+
+      <!-- 免费领取卡密活动（管理员在「安全管理 → 免费领取活动」开启后显示） -->
+      <section v-if="showFreeBlock" class="ui-card-elevated p-4">
+        <div class="flex items-start gap-3">
+          <div class="free-gift-icon i-carbon-gift" aria-hidden="true" />
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-sm font-semibold text-[var(--text-1)]">{{ freeInfo.title }}</span>
+              <span class="rounded bg-emerald-50 px-1.5 py-0.5 text-xs text-emerald-700">{{ freeInfo.days }} 天卡密</span>
+              <span class="rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-500 dark:bg-gray-700">剩余 {{ freeInfo.remaining }} 张</span>
+            </div>
+            <p v-if="freeInfo.desc" class="mt-1 text-xs text-[var(--text-3)]">
+              {{ freeInfo.desc }}
+            </p>
+            <p class="mt-1 text-xs text-[var(--text-3)]">
+              活动时间：{{ fmtTime(freeInfo.startAt) }} ~ {{ fmtTime(freeInfo.endAt) }}
+            </p>
+
+            <div v-if="freeClaimedCode" class="mt-2 rounded-lg bg-[color-mix(in_srgb,var(--success)_10%,transparent)] px-3 py-2 text-xs">
+              <div class="font-medium text-[var(--success)]">
+                领取成功！卡密已自动填入下方「卡密注册」
+              </div>
+              <div class="mt-1 flex flex-wrap items-center gap-2">
+                <span class="select-all font-mono text-sm text-[var(--text-1)]">{{ freeClaimedCode }}</span>
+                <button type="button" class="text-blue-600 hover:underline" @click="copyFreeCode">复制卡密</button>
+              </div>
+            </div>
+            <p v-else-if="freeClaimError" role="alert" class="mt-2 text-xs text-[var(--danger)]">
+              {{ freeClaimError }}
+            </p>
+
+            <div class="mt-2 flex flex-wrap items-center gap-2">
+              <BaseButton
+                v-if="!freeClaimedCode || !freeInfo.canClaim"
+                variant="primary"
+                size="sm"
+                :loading="freeClaiming"
+                :disabled="!freeInfo.canClaim"
+                @click="claimFree"
+              >
+                {{ freeInfo.canClaim ? '免费领取卡密' : (freeInfo.reason || '暂不可领取') }}
+              </BaseButton>
+              <button v-else type="button" class="text-xs text-blue-600 hover:underline" @click="claimFree">
+                再领一张
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <section class="ui-card-elevated p-5 sm:p-6">
         <div class="mb-4 grid grid-cols-2 gap-1 rounded-lg bg-[var(--bg-subtle,#f3f4f6)] p-1">
@@ -266,6 +372,19 @@ onBeforeUnmount(() => clearInterval(countdown))
   pointer-events: none;
   background:
     radial-gradient(60rem 32rem at 50% -12%, color-mix(in srgb, var(--theme-primary) 16%, transparent), transparent 70%);
+}
+
+.free-gift-icon {
+  display: flex;
+  height: 2.25rem;
+  width: 2.25rem;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.75rem;
+  font-size: 1.25rem;
+  color: var(--theme-primary);
+  background: color-mix(in srgb, var(--theme-primary) 12%, transparent);
 }
 
 .login-mark {

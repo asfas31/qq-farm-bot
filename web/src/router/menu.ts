@@ -124,6 +124,16 @@ export const menuRoutes: MenuItem[] = [
     group: 'system',
   },
   {
+    path: 'security',
+    name: 'AdminSecurity',
+    label: '安全管理',
+    description: '用户 IP 管理、安全日志与免费领取卡密活动',
+    icon: 'i-carbon-security',
+    adminOnly: true,
+    component: () => import('@/views/AdminSecurity.vue'),
+    group: 'system',
+  },
+  {
     path: 'settings',
     name: 'Settings',
     label: '设置',

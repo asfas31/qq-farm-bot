@@ -266,6 +266,7 @@ async function saveFree() {
     await loadOverview()
   }
   catch (e: any) { toast.error(e?.response?.data?.error || e?.message || '保存失败') }
+  finally { freeSaving.value = false }
 }
 
 async function resetFree() {

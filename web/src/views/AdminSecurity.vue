@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import api from '@/api'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import { useToastStore } from '@/stores/toast'
@@ -214,23 +214,37 @@ function fromLocalInput(v: string) {
   return Number.isFinite(t) ? t : 0
 }
 
-function applyFreeOverview(d: any) {
+// 表单是否被用户改过（未保存）。切到页签时 GET 还没回来用户就开始勾选/修改的情况下，
+// 迟到的响应不能把用户刚改的内容（含「开启活动」开关）冲回服务端旧值，否则看起来就是「开关自己关了」。
+const freeDirty = ref(false)
+let applyingFree = false
+watch(freeForm, () => {
+  if (!applyingFree)
+    freeDirty.value = true
+}, { deep: true, flush: 'sync' })
+
+function applyFreeOverview(d: any, opts: { keepForm?: boolean } = {}) {
   if (!d)
     return
   freeStats.value = d.stats || freeStats.value
   freeRecords.value = d.records || []
   const c = d.config
-  if (c) {
-    freeForm.enabled = c.enabled === true
-    freeForm.title = c.title || ''
-    freeForm.desc = c.desc || ''
-    freeForm.days = Number(c.days) || 1
-    freeForm.totalQuota = Number(c.totalQuota) || 100
-    freeForm.perIpLimit = Number(c.perIpLimit) || 1
-    freeForm.perUserLimit = Number(c.perUserLimit) || 1
-    freeForm.requireLogin = c.requireLogin === true
-    freeForm.startAt = toLocalInput(Number(c.startAt) || 0)
-    freeForm.endAt = toLocalInput(Number(c.endAt) || 0)
+  if (c && !opts.keepForm) {
+    applyingFree = true
+    try {
+      freeForm.enabled = c.enabled === true
+      freeForm.title = c.title || ''
+      freeForm.desc = c.desc || ''
+      freeForm.days = Number(c.days) || 1
+      freeForm.totalQuota = Number(c.totalQuota) || 100
+      freeForm.perIpLimit = Number(c.perIpLimit) || 1
+      freeForm.perUserLimit = Number(c.perUserLimit) || 1
+      freeForm.requireLogin = c.requireLogin === true
+      freeForm.startAt = toLocalInput(Number(c.startAt) || 0)
+      freeForm.endAt = toLocalInput(Number(c.endAt) || 0)
+    }
+    finally { applyingFree = false }
+    freeDirty.value = false
   }
 }
 
@@ -238,8 +252,9 @@ async function loadFree() {
   freeLoading.value = true
   try {
     const { data } = await api.get('/api/admin/free-claim')
+    // 请求期间用户已改过表单：只刷新统计/记录，保留用户正在编辑的配置
     if (data?.ok)
-      applyFreeOverview(data.data)
+      applyFreeOverview(data.data, { keepForm: freeDirty.value })
   }
   finally { freeLoading.value = false }
 }
@@ -295,7 +310,7 @@ function switchTab(next: TabKey) {
   tab.value = next
   if (next === 'ips') { void loadIps(); void loadOverview() }
   else if (next === 'logs') { void loadLogs(); void loadOverview() }
-  else { void loadFree(); void loadOverview() }
+  else { freeDirty.value = false; void loadFree(); void loadOverview() }
 }
 
 const FREE_STATUS: Record<string, string> = {
@@ -601,6 +616,7 @@ onMounted(() => { void loadOverview(); void loadIps() })
         <div class="mt-3 flex flex-wrap gap-2">
           <BaseButton variant="primary" size="sm" :loading="freeSaving" @click="saveFree">保存配置</BaseButton>
           <BaseButton variant="secondary" size="sm" @click="resetFree">重置活动（清空领取记录）</BaseButton>
+          <span v-if="freeDirty" class="self-center text-xs text-amber-600">有未保存的修改，请点「保存配置」</span>
         </div>
       </div>
 

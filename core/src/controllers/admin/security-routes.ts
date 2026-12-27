@@ -222,13 +222,26 @@ function mountSecurityRoutes(app: Application, ctx: AdminContext): void {
         try {
             const body = (req.body && typeof req.body === 'object') ? req.body : {};
             const patch = body.config && typeof body.config === 'object' ? body.config : body;
+            const before = freeClaimStore.adminOverview().config;
             const result = freeClaimStore.updateConfig(patch);
             if (!result.ok) return res.status(400).json({ ok: false, error: result.error || '保存失败' });
             const cfg = result.config;
             const actor = adminActor(req);
+            // 记录本次保存到底改了什么（尤其是「开启→关闭」这类开关变化，方便事后追溯是谁/哪次保存关掉的）
+            const changed: string[] = [];
+            if (before.enabled !== cfg.enabled) changed.push(`开关：${before.enabled ? '开启' : '关闭'} → ${cfg.enabled ? '开启' : '关闭'}`);
+            if (before.days !== cfg.days) changed.push(`每张天数 ${before.days}→${cfg.days}`);
+            if (before.totalQuota !== cfg.totalQuota) changed.push(`总配额 ${before.totalQuota}→${cfg.totalQuota}`);
+            if (before.perIpLimit !== cfg.perIpLimit) changed.push(`每IP限领 ${before.perIpLimit}→${cfg.perIpLimit}`);
+            if (before.perUserLimit !== cfg.perUserLimit) changed.push(`每用户限领 ${before.perUserLimit}→${cfg.perUserLimit}`);
+            if (before.requireLogin !== cfg.requireLogin) changed.push(`需登录 ${before.requireLogin ? '是' : '否'}→${cfg.requireLogin ? '是' : '否'}`);
+            if (before.startAt !== cfg.startAt || before.endAt !== cfg.endAt) changed.push('活动起止时间调整');
+            if (before.title !== cfg.title) changed.push('标题修改');
+            if (before.desc !== cfg.desc) changed.push('说明修改');
+            const turnedOff = before.enabled && !cfg.enabled;
             securityStore.log({
-                type: 'free_claim_config', level: 'info', ip: getClientIp(req), userId: actor.userId, username: actor.username, role: 'admin',
-                detail: `免费领取活动配置：${cfg.enabled ? '开启' : '关闭'}，${cfg.days} 天/张，总配额 ${cfg.totalQuota}，每 IP 限 ${cfg.perIpLimit}，每用户限 ${cfg.perUserLimit}${cfg.requireLogin ? '，需登录' : ''}`,
+                type: 'free_claim_config', level: turnedOff ? 'warn' : 'info', ip: getClientIp(req), userId: actor.userId, username: actor.username, role: 'admin',
+                detail: `免费领取活动配置：${cfg.enabled ? '开启' : '关闭'}${changed.length ? `（变更：${changed.join('，')}）` : '（无变化）'}，${cfg.days} 天/张，总配额 ${cfg.totalQuota}，每 IP 限 ${cfg.perIpLimit}，每用户限 ${cfg.perUserLimit}${cfg.requireLogin ? '，需登录' : ''}`,
             });
             res.json({ ok: true, data: freeClaimStore.adminOverview() });
         } catch (e: any) {

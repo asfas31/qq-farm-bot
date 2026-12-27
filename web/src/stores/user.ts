@@ -3,36 +3,47 @@ import { defineStore } from 'pinia'
 import { computed } from 'vue'
 import api from '@/api'
 
-interface AdminUser {
-  username: 'admin'
-  role: 'admin'
-  card: null
-  accountLimit: number
+export interface UserInfo {
+  id?: string
+  username: string
+  role: 'admin' | 'user'
+  expiresAt?: number
+  enabled?: boolean
   avatar?: string
 }
 
 export const useUserStore = defineStore('user', () => {
   const token = useStorage('admin_token', '')
-  const userInfo = useStorage<AdminUser | null>('user_info', null)
+  const userInfo = useStorage<UserInfo | null>('user_info', null)
   const isLoggedIn = computed(() => !!token.value)
-  const isAdmin = computed(() => true)
-  const isSuperAdmin = computed(() => false)
-  const username = computed(() => 'admin')
+  const isAdmin = computed(() => userInfo.value?.role === 'admin')
+  const username = computed(() => userInfo.value?.username || '')
   const avatar = computed(() => userInfo.value?.avatar || '')
-  const accountLimit = computed(() => Number.MAX_SAFE_INTEGER)
-  const isExpired = computed(() => false)
+  const expiresAt = computed(() => Number(userInfo.value?.expiresAt || 0))
+  const isExpired = computed(() => !!expiresAt.value && expiresAt.value <= Date.now())
+
+  /** 登录/注册成功后写入本地凭证与用户信息 */
+  function applyLogin(data: any) {
+    token.value = data.token
+    if (data.role === 'admin') {
+      userInfo.value = { username: data.user?.username || 'admin', role: 'admin' }
+    }
+    else {
+      userInfo.value = {
+        id: data.user?.id,
+        username: data.user?.username || '',
+        role: 'user',
+        expiresAt: Number(data.expiresAt || data.user?.expiresAt || 0),
+        enabled: true,
+      }
+    }
+  }
 
   async function fetchUserInfo() {
     try {
       const { data } = await api.get('/api/user/me')
-      if (data?.ok) {
-        userInfo.value = {
-          username: 'admin',
-          role: 'admin',
-          card: null,
-          accountLimit: Number.MAX_SAFE_INTEGER,
-          avatar: data.data.avatar,
-        }
+      if (data?.ok && data.data) {
+        userInfo.value = { ...(userInfo.value || {}), ...data.data, role: data.data.role || 'user' } as UserInfo
       }
       return data
     }
@@ -60,11 +71,11 @@ export const useUserStore = defineStore('user', () => {
     userInfo,
     isLoggedIn,
     isAdmin,
-    isSuperAdmin,
     username,
     avatar,
-    accountLimit,
+    expiresAt,
     isExpired,
+    applyLogin,
     fetchUserInfo,
     logout,
   }

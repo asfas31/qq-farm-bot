@@ -7,6 +7,7 @@ import 'nprogress/nprogress.css'
 NProgress.configure({ showSpinner: false })
 
 const adminToken = useStorage('admin_token', '')
+const userInfo = useStorage<any>('user_info', null)
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -34,6 +35,9 @@ router.beforeEach(async (to) => {
     return { name: 'login', query: to.fullPath === '/' ? {} : { redirect: to.fullPath } }
   }
   if (adminToken.value && to.name === 'login')
+    return { path: '/' }
+  const menuItem = menuRoutes.find(item => item.name === to.name)
+  if (menuItem?.adminOnly && userInfo.value?.role !== 'admin')
     return { path: '/' }
   return true
 })

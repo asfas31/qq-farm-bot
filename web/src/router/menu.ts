@@ -114,6 +114,16 @@ export const menuRoutes: MenuItem[] = [
     group: 'data',
   },
   {
+    path: 'cardkeys',
+    name: 'AdminCardKeys',
+    label: '卡密管理',
+    description: '卡密生成、用户与账号授权',
+    icon: 'i-carbon-ticket',
+    adminOnly: true,
+    component: () => import('@/views/AdminCardKeys.vue'),
+    group: 'system',
+  },
+  {
     path: 'settings',
     name: 'Settings',
     label: '设置',

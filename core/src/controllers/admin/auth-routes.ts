@@ -7,6 +7,7 @@ const { getRuntimeConfig } = require('../../config/config');
 const { getSchedulerRegistrySnapshot } = require('../../services/scheduler');
 const { createModuleLogger } = require('../../services/logger');
 const adminStore = require('../../models/admin-store');
+const userStore = require('../../models/user-store');
 const { getActiveWebBuildId } = require('./web-version');
 
 const {
@@ -14,6 +15,7 @@ const {
     issueToken,
     createAuthRequired,
     getAccId,
+    getAuth,
     handleApiError,
 } = require('./middleware');
 
@@ -29,28 +31,59 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
         }
 
         const clientIp = getClientIp(req);
-        const result = adminStore.validateAdmin(String(username), String(password), clientIp);
-        if (result?.error) {
-            const statusCode = result.error === 'rate_limit' ? 429 : result.error === 'locked' ? 423 : 401;
-            adminLogger.warn('登录失败', { username, error: result.error, ip: clientIp });
-            return res.status(statusCode).json({
-                ok: false,
-                error: result.message,
-                errorType: result.error,
-                remainingMs: result.remainingMs,
+        const adminInfo = adminStore.getAdminInfo();
+        if (String(username) === String(adminInfo.username)) {
+            const result = adminStore.validateAdmin(String(username), String(password), clientIp);
+            if (result?.error) {
+                const statusCode = result.error === 'rate_limit' ? 429 : result.error === 'locked' ? 423 : 401;
+                adminLogger.warn('登录失败', { username, error: result.error, ip: clientIp });
+                return res.status(statusCode).json({
+                    ok: false,
+                    error: result.message,
+                    errorType: result.error,
+                    remainingMs: result.remainingMs,
+                });
+            }
+            const session = userStore.createSession({ userId: 'admin', username: result.username, role: 'admin', ip: clientIp });
+            const token = session.token;
+            ctx.tokens.add(token);
+            adminLogger.info('超级管理员登录成功', { username: result.username, ip: clientIp });
+            return res.json({
+                ok: true,
+                data: {
+                    token,
+                    role: 'admin',
+                    user: { username: result.username },
+                    mustChangePassword: result.mustChangePassword === true,
+                },
             });
         }
 
-        const token = issueToken();
-        ctx.tokens.add(token);
-        adminLogger.info('超级管理员登录成功', { username: result.username, ip: clientIp });
+        const userResult = userStore.validateUser(String(username), String(password), clientIp);
+        if (!userResult.ok) {
+            adminLogger.warn('用户登录失败', { username, error: userResult.errorType, ip: clientIp });
+            return res.status(401).json({
+                ok: false,
+                error: userResult.message || userResult.error || '用户名或密码错误',
+                errorType: userResult.errorType,
+                remainingMs: userResult.remainingMs,
+            });
+        }
+        const userToken = userStore.createSession({
+            userId: userResult.user.id,
+            username: userResult.user.username,
+            role: 'user',
+            ip: clientIp,
+        }).token;
+        ctx.tokens.add(userToken);
+        adminLogger.info('用户登录成功', { username: userResult.user.username, ip: clientIp });
         return res.json({
             ok: true,
             data: {
-                token,
-                role: 'admin',
-                user: { username: result.username },
-                mustChangePassword: result.mustChangePassword === true,
+                token: userToken,
+                role: 'user',
+                user: userResult.user,
+                expiresAt: userResult.user.expiresAt,
             },
         });
     });
@@ -60,16 +93,26 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
         if (!oldPassword || !newPassword) {
             return res.status(400).json({ ok: false, error: '请提供原密码和新密码' });
         }
-        const result = adminStore.changePassword(String(oldPassword), String(newPassword));
-        if (result.ok) {
-            ctx.tokens.clear();
-            ctx.io?.disconnectSockets(true);
+        const auth = getAuth(req);
+        if (!auth) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+        if (auth.role === 'admin') {
+            const result = adminStore.changePassword(String(oldPassword), String(newPassword));
+            if (result.ok) {
+                userStore.revokeRoleSessions('admin');
+                ctx.tokens.clear();
+                ctx.io?.disconnectSockets(true);
+            }
+            return res.json(result);
         }
-        return res.json(result);
+        const result = userStore.changeUserPassword(auth.userId, String(oldPassword), String(newPassword));
+        if (!result.ok) return res.json(result);
+        userStore.revokeUserSessions(auth.userId);
+        try { ctx.tokens.delete(String(req.headers['x-admin-token'] || '')); } catch {}
+        return res.json({ ok: true });
     });
 
     app.use('/api', (req: Request, res: Response, next: any) => {
-        if (req.path === '/login' || req.path === '/game-version') return next();
+        if (req.path === '/login' || req.path === '/game-version' || req.path === '/register') return next();
         return authRequired(req, res, next);
     });
 
@@ -109,7 +152,10 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
 
     app.post('/api/logout', (req: Request, res: Response) => {
         const token = (req as any).adminToken;
-        if (token) ctx.tokens.delete(token);
+        if (token) {
+            try { userStore.revokeSession(String(token)); } catch {}
+            ctx.tokens.delete(token);
+        }
         if (ctx.io && token) {
             for (const socket of ctx.io.sockets.sockets.values()) {
                 if (String((socket.data as any).adminToken || '') === String(token)) socket.disconnect(true);
@@ -118,8 +164,15 @@ function mountAuthRoutes(app: Application, ctx: AdminContext): void {
         res.json({ ok: true });
     });
 
-    app.get('/api/user/me', (_req: Request, res: Response) => {
-        res.json({ ok: true, data: adminStore.getAdminInfo() });
+    app.get('/api/user/me', (req: Request, res: Response) => {
+        const auth = getAuth(req);
+        if (!auth) return res.status(401).json({ ok: false, error: 'Unauthorized' });
+        if (auth.role === 'admin') {
+            return res.json({ ok: true, data: { ...adminStore.getAdminInfo(), role: 'admin', userId: 'admin' } });
+        }
+        const user = userStore.getPublicUser(auth.userId);
+        if (!user) return res.status(401).json({ ok: false, error: '账号不存在或已到期' });
+        return res.json({ ok: true, data: { ...user, role: 'user' } });
     });
 }
 

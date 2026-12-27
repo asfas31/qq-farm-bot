@@ -13,11 +13,24 @@ const { getActiveWebBuildId } = require('./web-version');
 
 const {
     resolveAccId,
+    canAccessAccount,
 } = require('./middleware');
+const userStore = require('../../models/user-store');
 
 function applySocketSubscription(ctx: AdminContext, socket: any, accountRef: string = ''): void {
     const incoming = String(accountRef || '').trim();
     const resolved = incoming && incoming !== 'all' ? resolveAccId(ctx, incoming) : '';
+    const auth = socket.data && socket.data.auth ? socket.data.auth : null;
+    if (auth && auth.role !== 'admin') {
+        if (!resolved || !canAccessAccount(ctx, auth, resolved)) {
+            for (const room of socket.rooms) {
+                if (room.startsWith('account:')) socket.leave(room);
+            }
+            socket.data.accountId = '';
+            socket.emit('subscribed', { accountId: 'none' });
+            return;
+        }
+    }
 
     for (const room of socket.rooms) {
         if (room.startsWith('account:')) socket.leave(room);
@@ -81,7 +94,16 @@ function setupSocketIO(ctx: AdminContext): void {
         if (!token || !ctx.tokens.has(token)) {
             return next(new Error('Unauthorized'));
         }
+        const session = userStore.getSession(token);
+        if (!session) {
+            return next(new Error('Unauthorized'));
+        }
         socket.data.adminToken = token;
+        socket.data.auth = {
+            userId: String(session.userId),
+            username: String(session.username),
+            role: session.role === 'admin' ? 'admin' : 'user',
+        };
         return next();
     });
 

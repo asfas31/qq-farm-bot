@@ -79,6 +79,8 @@ function normalizeAccount(raw: any): Account {
     if (openid) account.openid = openid;
     const gid = String(source.gid || '').trim();
     if (gid) account.gid = gid;
+    const ownerId = String(source.ownerId || '').trim();
+    if (ownerId) account.ownerId = ownerId;
     return account;
 }
 
@@ -88,7 +90,7 @@ function addOrUpdateAccount(acc: Partial<Account> & { avatarUrl?: string }): Acc
     let touchedAccountId = '';
     const source: any = acc || {};
     const cleanAccount: any = {};
-    for (const key of ['id', 'name', 'code', 'platform', 'uin', 'qq', 'avatar', 'avatarUrl', 'nick', 'wxid', 'loginBuffer', 'refreshtoken', 'accesstoken', 'autoStart', 'openid', 'gid']) {
+    for (const key of ['id', 'name', 'code', 'platform', 'uin', 'qq', 'avatar', 'avatarUrl', 'nick', 'wxid', 'loginBuffer', 'refreshtoken', 'accesstoken', 'autoStart', 'openid', 'gid', 'ownerId']) {
         if (source[key] !== undefined) cleanAccount[key] = source[key];
     }
     acc = cleanAccount;
@@ -115,6 +117,7 @@ function addOrUpdateAccount(acc: Partial<Account> & { avatarUrl?: string }): Acc
             avatar: acc.avatar || acc.avatarUrl || '',
             openid: acc.openid ? String(acc.openid) : '',
             gid: acc.gid ? String(acc.gid) : '',
+            ownerId: acc.ownerId ? String(acc.ownerId) : 'admin',
             // 新账号由随后的 startAccount 成功后写入 true；启动失败时保持 false。
             autoStart: typeof acc.autoStart === 'boolean' ? acc.autoStart : false,
             createdAt: Date.now(),

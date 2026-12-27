@@ -15,6 +15,7 @@ const {
     getAccId,
     handleApiError,
     resolveAccId,
+    resolveAccIdForReq,
 } = require('./middleware');
 
 function mountFarmRoutes(app: Application, ctx: AdminContext): void {
@@ -600,7 +601,7 @@ function mountFarmRoutes(app: Application, ctx: AdminContext): void {
     // API: 启动账号
     app.post('/api/accounts/:id/start', async (req: Request, res: Response) => {
         try {
-            const accountId = resolveAccId(ctx, req.params.id);
+            const accountId = resolveAccIdForReq(ctx, req, req.params.id);
 
             const ok = await ctx.provider.startAccount(accountId);
             if (!ok) {
@@ -615,7 +616,7 @@ function mountFarmRoutes(app: Application, ctx: AdminContext): void {
     // API: 停止账号
     app.post('/api/accounts/:id/stop', async (req: Request, res: Response) => {
         try {
-            const accountId = resolveAccId(ctx, req.params.id);
+            const accountId = resolveAccIdForReq(ctx, req, req.params.id);
 
             const ok = await ctx.provider.stopAccount(accountId);
             if (!ok) {

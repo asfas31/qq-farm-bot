@@ -8,6 +8,7 @@ import GiftCodeRedeemPanel from '@/components/GiftCodeRedeemPanel.vue'
 import AccountFeatureSettings from '@/components/settings/AccountFeatureSettings.vue'
 import AccountSettingsTab from '@/components/settings/AccountSettingsTab.vue'
 import OfflineReminderCard from '@/components/settings/OfflineReminderCard.vue'
+import RenewCard from '@/components/settings/RenewCard.vue'
 import WxAutoRefreshCard from '@/components/settings/WxAutoRefreshCard.vue'
 import PasswordSettingsCard from '@/components/settings/PasswordSettingsCard.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -18,9 +19,11 @@ import { useStrategySettings } from '@/composables/settings/useStrategySettings'
 import { useUserSettings } from '@/composables/settings/useUserSettings'
 import { useAdminSystemConfig } from '@/composables/useAdminSystemConfig'
 import { useSettingStore } from '@/stores/setting'
+import { useUserStore } from '@/stores/user'
 import { saveBulkAccountSettings } from '@/utils/bulk-account-settings.mjs'
 
 const settingStore = useSettingStore()
+const userStore = useUserStore()
 const route = useRoute()
 
 type SettingsTabKey = 'account' | 'account-config' | 'giftcode' | 'notification' | 'system'
@@ -385,6 +388,7 @@ onMounted(async () => {
             @open-docs="openChannelDocs"
             @test="handleTestOffline"
           />
+          <RenewCard v-if="!userStore.isAdmin" />
           <WxAutoRefreshCard />
         </div>
 

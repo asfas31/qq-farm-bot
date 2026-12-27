@@ -4,10 +4,18 @@ export {};
 
 const crypto = require('node:crypto');
 const store = require('../../models/store');
+const userStore = require('../../models/user-store');
 const { normalizeAccountRef, resolveAccountId } = require('../../services/account-resolver');
+
+interface AuthInfo {
+    userId: string;
+    username: string;
+    role: 'admin' | 'user';
+}
 
 interface AuthenticatedRequest extends Request {
     adminToken?: string;
+    auth?: AuthInfo;
 }
 
 function getClientIp(req: Request): string {
@@ -33,26 +41,76 @@ function createAuthRequired(ctx: AdminContext) {
             res.status(401).json({ ok: false, error: 'Unauthorized' });
             return;
         }
+        const session = userStore.getSession(token);
+        if (!session) {
+            try { ctx.tokens.delete(token); } catch {}
+            res.status(401).json({ ok: false, error: 'Unauthorized' });
+            return;
+        }
         req.adminToken = token;
+        req.auth = {
+            userId: String(session.userId),
+            username: String(session.username),
+            role: session.role === 'admin' ? 'admin' : 'user',
+        };
         next();
     };
 }
 
-function getAccountList(ctx: AdminContext): any[] {
+function getAuth(req: any): AuthInfo | null {
+    return req && req.auth ? req.auth : null;
+}
+
+function createAdminRequired(ctx: AdminContext) {
+    const authRequired = createAuthRequired(ctx);
+    return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
+        authRequired(req, res, () => {
+            if (!req.auth || req.auth.role !== 'admin') {
+                res.status(403).json({ ok: false, error: '需要管理员权限' });
+                return;
+            }
+            next();
+        });
+    };
+}
+
+function getAccountList(ctx: AdminContext, req?: any): any[] {
+    let list: any[] | null = null;
     try {
         if (ctx.provider && typeof ctx.provider.getAccounts === 'function') {
             const data = ctx.provider.getAccounts();
-            if (Array.isArray(data?.accounts)) return data.accounts;
+            if (Array.isArray(data?.accounts)) list = data.accounts;
         }
     } catch {
-        // Fall back to persistent storage.
+        list = null;
     }
-    const data = store.getAccounts ? store.getAccounts() : { accounts: [] };
-    return Array.isArray(data.accounts) ? data.accounts : [];
+    if (!list) {
+        const data = store.getAccounts ? store.getAccounts() : { accounts: [] };
+        list = Array.isArray(data.accounts) ? data.accounts : [];
+    }
+    const auth = req ? getAuth(req) : null;
+    if (auth && auth.role !== 'admin') {
+        return list.filter((a: any) => String((a && a.ownerId) || 'admin') === String(auth.userId));
+    }
+    return list;
 }
 
-function getAccountIds(ctx: AdminContext): string[] {
-    return getAccountList(ctx).map((account: any) => String(account.id || '')).filter(Boolean);
+function ownAccountOf(ctx: AdminContext, auth: AuthInfo | null, account: any): boolean {
+    if (!auth) return false;
+    if (auth.role === 'admin') return true;
+    return String((account && account.ownerId) || 'admin') === String(auth.userId);
+}
+
+function canAccessAccount(ctx: AdminContext, auth: AuthInfo | null, accountId: any): boolean {
+    if (!auth) return false;
+    if (auth.role === 'admin') return true;
+    const id = String(accountId || '');
+    if (!id) return false;
+    return getAccountList(ctx).some((a: any) => String(a && a.id) === id && ownAccountOf(ctx, auth, a));
+}
+
+function getAccountIds(ctx: AdminContext, req?: any): string[] {
+    return getAccountList(ctx, req).map((account: any) => String(account.id || '')).filter(Boolean);
 }
 
 // 启动/停号过程中 Worker 尚未就绪、连接正在切换都属于预期状态，不能按内部错误返回 500；
@@ -120,8 +178,16 @@ function resolveAccId(ctx: AdminContext, rawRef: any): string {
     return resolveAccountId(getAccountList(ctx), input) || input;
 }
 
+function resolveAccIdForReq(ctx: AdminContext, req: any, rawRef: any): string {
+    const resolved = resolveAccId(ctx, rawRef);
+    if (!resolved) return '';
+    const auth = getAuth(req);
+    if (auth && auth.role !== 'admin' && !canAccessAccount(ctx, auth, resolved)) return '';
+    return resolved;
+}
+
 function getAccId(ctx: AdminContext, req: Request): string {
-    return resolveAccId(ctx, req.headers['x-account-id']);
+    return resolveAccIdForReq(ctx, req, req.headers['x-account-id']);
 }
 
 function buildKnownFriendGidSettings(accountId: string): {
@@ -140,6 +206,10 @@ module.exports = {
     getClientIp,
     issueToken,
     createAuthRequired,
+    createAdminRequired,
+    getAuth,
+    canAccessAccount,
+    resolveAccIdForReq,
     getAccountList,
     getAccountIds,
     isSoftRuntimeError,

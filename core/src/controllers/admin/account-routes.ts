@@ -28,6 +28,9 @@ const {
     handleApiError,
     getAccountList,
     resolveAccId,
+    resolveAccIdForReq,
+    getAuth,
+    canAccessAccount,
 } = require('./middleware');
 
 function publicAccounts(data: any): any {
@@ -37,13 +40,27 @@ function publicAccounts(data: any): any {
     }) };
 }
 
+function accountsForAuth(data: any, auth: any): any {
+    if (!data || !Array.isArray(data.accounts)) return data;
+    if (!auth || auth.role === 'admin') return data;
+    return { ...data, accounts: data.accounts.filter((a: any) => String((a && a.ownerId) || 'admin') === String(auth.userId)) };
+}
+
 function mountAccountRoutes(app: Application, ctx: AdminContext): void {
 
     // API: 账号管理
     app.get('/api/accounts', (req: Request, res: Response) => {
         try {
             const data = ctx.provider.getAccounts();
-            res.json({ ok: true, data: data?.accounts ? publicAccounts(data) : data });
+            const auth = getAuth(req);
+            if (data?.accounts && auth && auth.role !== 'admin') {
+                const filtered = {
+                    ...data,
+                    accounts: (data.accounts || []).filter((a: any) => String((a && a.ownerId) || 'admin') === String(auth.userId)),
+                };
+                return res.json({ ok: true, data: publicAccounts(filtered) });
+            }
+            res.json({ ok: true, data: data?.accounts ? publicAccounts(accountsForAuth(data, getAuth(req))) : data });
         } catch (e: any) {
             handleApiError(res, e);
         }
@@ -54,7 +71,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
         try {
             const body = (req.body && typeof req.body === 'object') ? req.body : {};
             const rawRef = body.id || body.accountId || body.uin || req.headers['x-account-id'];
-            const accountList = getAccountList(ctx);
+            const accountList = getAccountList(ctx, req);
             const target = findAccountByRef(accountList, rawRef);
             if (!target || !target.id) {
                 return res.status(404).json({ ok: false, error: 'Account not found' });
@@ -73,7 +90,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             if (ctx.provider && ctx.provider.addAccountLog) {
                 ctx.provider.addAccountLog('update', `更新账号备注: ${remark}`, accountId, remark);
             }
-            res.json({ ok: true, data: data?.accounts ? publicAccounts(data) : data });
+            res.json({ ok: true, data: data?.accounts ? publicAccounts(accountsForAuth(data, getAuth(req))) : data });
         } catch (e: any) {
             handleApiError(res, e);
         }
@@ -87,7 +104,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             if (!requestedName) {
                 return res.status(400).json({ ok: false, error: '账号备注不能为空' });
             }
-            const visibleAccounts = getAccountList(ctx);
+            const visibleAccounts = getAccountList(ctx, req);
             // 备注名可重复，不能当作账号身份键；重新登录只认显式 id 或平台内的稳定身份。
             // 微信扫码的 openid 从后端交接凭据读取（前端拿不到长凭据），QQ 有 uin/gid 时同样参与判重。
             const ticketCredentials = body.wxCredentialTicket ? peekCredentialTicket(String(body.wxCredentialTicket), String(body.code || '')) : null;
@@ -124,8 +141,17 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             const updateRef = saveIntent.updateId;
             const isUpdate = saveIntent.isUpdate;
 
-            const resolvedUpdateId = isUpdate ? resolveAccId(ctx, updateRef) : '';
+            const authUser = getAuth(req);
+            const resolvedUpdateId = isUpdate ? resolveAccIdForReq(ctx, req, updateRef) : '';
+            if (isUpdate && !resolvedUpdateId && authUser && authUser.role !== 'admin') {
+                return res.status(403).json({ ok: false, error: '无权操作该账号' });
+            }
             const payload: any = isUpdate ? { ...body, id: resolvedUpdateId || String(updateRef) } : { ...body };
+            if (!isUpdate) {
+                payload.ownerId = authUser && authUser.role !== 'admin' ? String(authUser.userId) : 'admin';
+            } else if (!(authUser && authUser.role === 'admin')) {
+                delete payload.ownerId;
+            }
             const existingAccount = isUpdate
                 ? (ctx.provider.getAccounts().accounts || []).find((item: any) => String(item && item.id) === String(payload.id)) || null
                 : null;
@@ -218,7 +244,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             }
             res.json({
                 ok: true,
-                data: data?.accounts ? publicAccounts(data) : data,
+                data: data?.accounts ? publicAccounts(accountsForAuth(data, getAuth(req))) : data,
                 duplicateName: saveIntent.duplicateName,
                 // 前端据此提示「这是同一游戏账号，已更新凭据」，不再依赖备注名判断。
                 match: saveIntent.match,
@@ -233,6 +259,13 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
 
     app.delete('/api/accounts/:id', async (req: Request, res: Response) => {
         try {
+            const authUser = getAuth(req);
+            if (authUser && authUser.role !== 'admin') {
+                const owned = resolveAccIdForReq(ctx, req, req.params.id);
+                if (!owned || !canAccessAccount(ctx, authUser, owned)) {
+                    return res.status(403).json({ ok: false, error: '无权操作该账号' });
+                }
+            }
             const resolvedId = resolveAccId(ctx, req.params.id) || String(req.params.id || '');
 
             const before = ctx.provider.getAccounts();
@@ -242,7 +275,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             if (ctx.provider.addAccountLog) {
                 ctx.provider.addAccountLog('delete', `删除账号: ${(target && target.name) || req.params.id}`, resolvedId, target ? target.name : '');
             }
-            res.json({ ok: true, data: data?.accounts ? publicAccounts(data) : data });
+            res.json({ ok: true, data: data?.accounts ? publicAccounts(accountsForAuth(data, getAuth(req))) : data });
         } catch (e: any) {
             handleApiError(res, e);
         }
@@ -254,6 +287,11 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             const limit = Number.parseInt(req.query.limit as string) || 100;
             let list: any[] = ctx.provider.getAccountLogs ? ctx.provider.getAccountLogs(limit) : [];
             if (!Array.isArray(list)) list = [];
+            const authLogs = getAuth(req);
+            if (authLogs && authLogs.role !== 'admin') {
+                const ownedIds = new Set(getAccountIds(ctx, req));
+                list = list.filter((item: any) => ownedIds.has(String((item && (item.accountId ?? item.account_id ?? (item.extra && item.extra.accountId))) || '')));
+            }
 
             // 与当前 web 前端保持一致：直接返回数组
             res.json(list);
@@ -265,10 +303,19 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
     // API: 日志
     app.get('/api/logs', (req: Request, res: Response) => {
         const queryAccountIdRaw = (req.query.accountId || '').toString().trim();
-        const id = queryAccountIdRaw ? (queryAccountIdRaw === 'all' ? '' : resolveAccId(ctx, queryAccountIdRaw)) : getAccId(ctx, req);
+        const authLogs = getAuth(req);
+        const isAdminLogs = !authLogs || authLogs.role === 'admin';
+        let id = queryAccountIdRaw ? (queryAccountIdRaw === 'all' ? '' : resolveAccId(ctx, queryAccountIdRaw)) : getAccId(ctx, req);
+        if (!isAdminLogs) {
+            if (!queryAccountIdRaw || queryAccountIdRaw === 'all') {
+                id = '';
+            } else if (!id || !canAccessAccount(ctx, authLogs, id)) {
+                return res.status(403).json({ ok: false, error: '无权查看该账号日志' });
+            }
+        }
         // 如果没有指定账号ID，获取所有账号的日志
         if (!id) {
-            const accountIds = getAccountIds(ctx);
+            const accountIds = getAccountIds(ctx, req);
             const allLogs: any[] = [];
             const options = {
                 limit: Number.parseInt(req.query.limit as string) || 100,
@@ -332,7 +379,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
                 });
             }
 
-            res.json({ ok: true, data: data?.accounts ? publicAccounts(data) : data });
+            res.json({ ok: true, data: data?.accounts ? publicAccounts(accountsForAuth(data, getAuth(req))) : data });
         } catch (e: any) {
             handleApiError(res, e);
         }

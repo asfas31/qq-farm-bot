@@ -1,18 +1,19 @@
 <script setup lang="ts">
-import { useStorage } from '@vueuse/core'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from '@/api'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import { useAppStore } from '@/stores/app'
+import { useUserStore } from '@/stores/user'
 
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
-const tokenRef = useStorage('admin_token', '')
+const userStore = useUserStore()
 
-const username = ref('admin')
+// 登录相关状态
+const username = ref('')
 const password = ref('')
 const submitting = ref(false)
 const errorMessage = ref('')
@@ -21,6 +22,15 @@ const blockedUntil = ref(0)
 const now = ref(Date.now())
 // 倒计时在组件建立时就开始跑，卸载时清掉，避免锁定状态下的剩余时间显示停在旧值。
 const countdown = setInterval(() => now.value = Date.now(), 1000)
+
+// 卡密注册相关状态
+const mode = ref<'login' | 'register'>('login')
+const regCardKey = ref('')
+const regUsername = ref('')
+const regPassword = ref('')
+const regPassword2 = ref('')
+const regSubmitting = ref(false)
+const regError = ref('')
 
 const brandTitle = computed(() => appStore.loginPageConfig.title || 'QQ农场智能助手')
 const blockedRemaining = computed(() => Math.max(0, blockedUntil.value - now.value))
@@ -32,10 +42,13 @@ const blockedText = computed(() => {
     return `${Math.ceil(seconds / 60)} 分钟`
   return `${seconds} 秒`
 })
-const canSubmit = computed(() => !submitting.value && blockedRemaining.value <= 0 && !!password.value)
+const canSubmit = computed(() => !submitting.value && blockedRemaining.value <= 0 && !!username.value.trim() && !!password.value)
+const canSubmitRegister = computed(() => !regSubmitting.value && !!regCardKey.value.trim() && !!regUsername.value.trim() && regPassword.value.length >= 6 && regPassword.value === regPassword2.value)
 const noticeMessage = computed(() => route.query.passwordChanged === '1'
   ? '密码已修改，请使用新密码重新登录'
-  : '')
+  : route.query.registered === '1'
+    ? '注册成功，请使用新账号登录'
+    : '')
 
 function failureMessage(error: any) {
   const payload = error?.response?.data
@@ -56,7 +69,7 @@ async function submit() {
     const { data } = await api.post('/api/login', { username: username.value.trim(), password: password.value }, { skipErrorToast: true } as any)
     if (!data?.ok || !data?.data?.token)
       throw Object.assign(new Error(String(data?.error || '登录失败')), { response: { data } })
-    tokenRef.value = data.data.token
+    userStore.applyLogin(data.data)
     if (data.data.mustChangePassword === true) {
       await router.replace({ path: '/settings', query: { tab: 'system' } })
       return
@@ -73,6 +86,41 @@ async function submit() {
   finally {
     submitting.value = false
   }
+}
+
+async function submitRegister() {
+  if (!canSubmitRegister.value) {
+    if (regPassword.value.length < 6)
+      regError.value = '密码至少 6 位'
+    else if (regPassword.value !== regPassword2.value)
+      regError.value = '两次输入的密码不一致'
+    return
+  }
+  regSubmitting.value = true
+  regError.value = ''
+  try {
+    const { data } = await api.post('/api/register', {
+      username: regUsername.value.trim(),
+      password: regPassword.value,
+      cardKey: regCardKey.value.trim(),
+    }, { skipErrorToast: true } as any)
+    if (!data?.ok || !data?.data?.token)
+      throw new Error(String(data?.error || '注册失败'))
+    userStore.applyLogin(data.data)
+    await goHome()
+  }
+  catch (error: any) {
+    regError.value = String(error?.response?.data?.error || error?.message || '注册失败，请稍后重试')
+  }
+  finally {
+    regSubmitting.value = false
+  }
+}
+
+function switchMode(next: 'login' | 'register') {
+  mode.value = next
+  errorMessage.value = ''
+  regError.value = ''
 }
 
 async function goHome() {
@@ -97,18 +145,37 @@ onBeforeUnmount(() => clearInterval(countdown))
             {{ brandTitle }}
           </h1>
           <p class="mt-1.5 text-[var(--text-meta)] text-[var(--text-3)]">
-            登录后管理农场账号与自动化任务
+            {{ mode === 'login' ? '登录后管理农场账号与自动化任务' : '使用卡密注册新账号' }}
           </p>
         </div>
       </header>
 
       <section class="ui-card-elevated p-5 sm:p-6">
-        <form class="flex flex-col gap-4" @submit.prevent="submit">
+        <div class="mb-4 grid grid-cols-2 gap-1 rounded-lg bg-[var(--bg-subtle,#f3f4f6)] p-1">
+          <button
+            type="button"
+            class="rounded-md px-3 py-1.5 text-sm font-medium transition"
+            :class="mode === 'login' ? 'bg-white text-[var(--text-1)] shadow-sm dark:bg-gray-700' : 'text-[var(--text-3)]'"
+            @click="switchMode('login')"
+          >
+            登录
+          </button>
+          <button
+            type="button"
+            class="rounded-md px-3 py-1.5 text-sm font-medium transition"
+            :class="mode === 'register' ? 'bg-white text-[var(--text-1)] shadow-sm dark:bg-gray-700' : 'text-[var(--text-3)]'"
+            @click="switchMode('register')"
+          >
+            卡密注册
+          </button>
+        </div>
+
+        <form v-if="mode === 'login'" class="flex flex-col gap-4" @submit.prevent="submit">
           <BaseInput
             v-model="username"
             label="用户名"
             autocomplete="username"
-            placeholder="admin"
+            placeholder="请输入用户名"
             :disabled="submitting"
           />
           <BaseInput
@@ -130,6 +197,53 @@ onBeforeUnmount(() => clearInterval(countdown))
           <BaseButton type="submit" size="lg" :loading="submitting" :disabled="!canSubmit" block>
             登录
           </BaseButton>
+        </form>
+
+        <form v-else class="flex flex-col gap-4" @submit.prevent="submitRegister">
+          <BaseInput
+            v-model="regCardKey"
+            label="卡密"
+            autocomplete="off"
+            placeholder="XXXX-XXXX-XXXX-XXXX"
+            :disabled="regSubmitting"
+          />
+          <BaseInput
+            v-model="regUsername"
+            label="用户名"
+            autocomplete="username"
+            placeholder="3~32 位字母、数字或下划线"
+            :disabled="regSubmitting"
+          />
+          <BaseInput
+            v-model="regPassword"
+            type="password"
+            label="密码"
+            autocomplete="new-password"
+            placeholder="至少 6 位"
+            :disabled="regSubmitting"
+          />
+          <BaseInput
+            v-model="regPassword2"
+            type="password"
+            label="确认密码"
+            autocomplete="new-password"
+            placeholder="再次输入密码"
+            :disabled="regSubmitting"
+          />
+
+          <p v-if="regError" role="alert" class="rounded-lg bg-[color-mix(in_srgb,var(--danger)_10%,transparent)] px-3 py-2 text-[0.8125rem] text-[var(--danger)]">
+            {{ regError }}
+          </p>
+          <p v-else-if="noticeMessage" class="rounded-lg bg-[color-mix(in_srgb,var(--success)_10%,transparent)] px-3 py-2 text-[0.8125rem] text-[var(--success)]">
+            {{ noticeMessage }}
+          </p>
+
+          <BaseButton type="submit" size="lg" :loading="regSubmitting" :disabled="!canSubmitRegister" block>
+            注册并登录
+          </BaseButton>
+          <p class="text-center text-xs text-[var(--text-3)]">
+            注册即表示同意使用卡密开通账号，到期前可用新卡密续期
+          </p>
         </form>
       </section>
 

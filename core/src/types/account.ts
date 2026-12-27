@@ -19,6 +19,8 @@ export interface Account {
   gid?: string;
   /** 是否在服务重启后自动恢复运行；旧账号缺省视为 false。 */
   autoStart?: boolean;
+  /** 账号归属：'admin' 或普通用户 id（用于多用户隔离，缺省视为 admin）。 */
+  ownerId?: string;
   createdAt: number;
   updatedAt: number;
 }

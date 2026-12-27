@@ -1,7 +1,7 @@
 import type { Response } from 'express';
 
 const ACTIVITY_ERROR_MESSAGES: Record<string, string> = {
-    '1034014': '今日青梅种子已经领取，无需重复领取',
+    '1034014': '今日黑布林种子已经领取，无需重复领取',
     '1034091': '当前爱心不足，无法捐赠',
     '1034087': '该公益进度奖励档位已经领取',
     '1034088': '今天还没有收获小红花，暂时无法领取公益礼包',
@@ -68,33 +68,32 @@ const ACTIVITY_ERROR_MESSAGES: Record<string, string> = {
     '1000019': '雷电徽章不足，无法推进研究',
     '1034018': '天气采集瓶不足，无法采集',
     '1034040': '当前这轮雷雨已经采过，下轮雷雨可再次采集',
-    '1034177': '今日红薯种子已经领取，明天再来领',
-    YSHF_INACTIVE: '以薯换福活动未在活动期内',
-    YSHF_UNAVAILABLE: '以薯换福活动暂未开放或已经结束',
-    YSHF_RESPONSE_INVALID: '以薯换福活动数据已经变化，请刷新页面后重试',
-    YSHF_SEED_ALREADY_CLAIMED: '今日红薯种子已经领取，明天再来领',
-    YSHF_SHARE_ALREADY_DONE: '今日铺子已经分享过了，明天再来',
-    YSHF_SHOP_CLOSED: '目标铺子当前不收蜜薯，换一家或卖给自己',
-    YSHF_SHOP_UNKNOWN: '无法确认该铺子的主人，本次未出售',
-    YSHF_SHOP_QUOTA_INSUFFICIENT: '目标铺子的剩余接收额度不足，本次未出售',
-    YSHF_QUOTE_NOT_READY: '今日收购价尚未生成，请先领取红薯种子',
-    YSHF_BALANCE_UNKNOWN: '读取不到蜜薯数量，请稍后重试',
+    '1034177': '今日红薯种子已经领取，无需重复领取',
+    YSHF_INACTIVE: '以薯换福活动暂不可操作，请稍后再试',
+    YSHF_UNAVAILABLE: '以薯换福活动数据暂不可用，请稍后再试',
+    YSHF_RESPONSE_INVALID: '以薯换福回包校验失败，请刷新后重试',
+    YSHF_SEED_ALREADY_CLAIMED: '今日红薯种子已经领取',
+    YSHF_SHARE_ALREADY_DONE: '今天已经分享过铺子了',
+    YSHF_SHOP_CLOSED: '这个铺子当前不收蜜薯，请换一家',
+    YSHF_SHOP_UNKNOWN: '铺子信息查不到，请刷新后重试',
+    YSHF_SHOP_QUOTA_INSUFFICIENT: '这个铺子今日额度不足，请换一家',
+    YSHF_QUOTE_NOT_READY: '铺子行情尚未就绪，请稍后刷新重试',
+    YSHF_BALANCE_UNKNOWN: '背包余额读取失败，请稍后重试',
     YSHF_NO_COMMISSION: '当前没有可领取的收购提成',
-    YSHF_RESULT_UNKNOWN: '服务端回包与请求不一致，请刷新活动后再核对',
-    INSUFFICIENT_YSHF_SWEET_POTATO: '蜜薯数量不足，无法完成本次出售',
-    INSUFFICIENT_YSHF_LUCK_COIN: '福气币不足，无法完成本次兑换',
+    YSHF_RESULT_UNKNOWN: '操作结果未能确认，请刷新核对，勿重复提交',
+    INSUFFICIENT_YSHF_SWEET_POTATO: '背包蜜薯数量不足',
+    INSUFFICIENT_YSHF_LUCK_COIN: '福气币不足，无法兑换',
     INVALID_YSHF_SELL_COUNT: '出售数量必须是正整数',
-    INVALID_YSHF_FRIEND_GID: '目标铺子 GID 无效',
-    INVALID_YSHF_SHOP_GID: '目标铺子 GID 无效',
-    INVALID_YSHF_CATALOG_INDEX: '商品序号无效，请刷新兑换商店后重试',
+    INVALID_YSHF_FRIEND_GID: '铺子主人 GID 无效',
+    INVALID_YSHF_CATALOG_INDEX: '兑换档位无效',
     INVALID_YSHF_EXCHANGE_COUNT: '兑换数量必须是正整数',
-    YSHF_CATALOG_ENTRY_NOT_FOUND: '商品序号无效，请刷新兑换商店后重试',
-    YSHF_EXCEED_LIMIT: '兑换数量超过本档剩余可兑换次数',
-    YSHF_GID_UNKNOWN: '未获取到本人 gid，请稍后重试',
-    YSHF_OWN_GID_UNKNOWN: '暂时无法确定本人 GID，请稍后重试',
+    YSHF_CATALOG_ENTRY_NOT_FOUND: '该兑换档位不存在，请刷新目录',
+    YSHF_EXCEED_LIMIT: '该档位已达限购数量',
+    YSHF_GID_UNKNOWN: '尚未获取到本人 GID，请稍后重试',
+    YSHF_OWN_GID_UNKNOWN: '尚未获取到本人 GID，请稍后重试',
 };
 
-function activityErrorResponse(error: any): { code: string; message: string; detail?: string } {
+function activityErrorResponse(error: any): { code: string; message: string } {
     const rawMessage = String(error?.message || error || '活动操作失败');
     const protocolCode = String(error?.code || rawMessage.match(/\bcode=(\d+)\b/)?.[1] || '');
     const friendlyMessage = ACTIVITY_ERROR_MESSAGES[protocolCode];
@@ -116,15 +115,15 @@ function activityErrorResponse(error: any): { code: string; message: string; det
     if (rawMessage.includes('不匹配的活动 ID') || rawMessage.includes('未知操作类型') || rawMessage.includes('回包缺少动态状态')) {
         return { code: 'ACTIVITY_DATA_CHANGED', message: '活动数据已经更新，请刷新页面后再试' };
     }
-    // 兜底时把服务端原始原因一并透出，避免「活动操作失败，请刷新页面后重试」把真实原因吞掉。
-    return {
-        code: protocolCode || 'ACTIVITY_OPERATION_FAILED',
-        message: '活动操作失败，请刷新页面后重试',
-        detail: rawMessage === '活动操作失败' ? undefined : rawMessage,
-    };
+    // 业务错误自带可读中文原因（如碎片不足、宠物犬不存在），原样给到界面，
+    // 否则用户只看到一句「活动操作失败」，无从判断。
+    if (/[\u4e00-\u9fa5]/.test(rawMessage) && rawMessage !== '活动操作失败') {
+        return { code: protocolCode || 'ACTIVITY_OPERATION_FAILED', message: rawMessage };
+    }
+    return { code: protocolCode || 'ACTIVITY_OPERATION_FAILED', message: '活动操作失败，请刷新页面后重试' };
 }
 
 export function handleActivityApiError(res: Response, error: any): Response {
     const result = activityErrorResponse(error);
-    return res.json({ ok: false, error: result.message, errorCode: result.code, errorDetail: result.detail });
+    return res.json({ ok: false, error: result.message, errorCode: result.code });
 }

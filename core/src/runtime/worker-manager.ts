@@ -10,6 +10,14 @@ const DEFAULT_API_CALL_TIMEOUT_MS = 10000;
 // 好友现场天气需要逐个 Enter/Leave，单批最多 5 位好友；
 // 好友列表只读缓存或拉一次名单，给的余量少一些。
 const API_CALL_TIMEOUTS_MS: Record<string, number> = {
+    getMapleMarket: 60000,
+    operateMapleMarket: 90000,
+    scanYishuHuanfuFriendShops: 180000,
+    getCurrentYishuHuanfuActivity: 60000,
+    sellYishuHuanfuSweetPotato: 90000,
+    exchangeYishuHuanfuGoods: 90000,
+    shareYishuHuanfuShop: 90000,
+    rawProto: 70000,
     getPetDiary: 90000,
     operatePetDiary: 180000,
     getPetDiaryRecords: 30000,
@@ -17,6 +25,18 @@ const API_CALL_TIMEOUTS_MS: Record<string, number> = {
     scanWeatherFriends: 60000,
     getWeatherFriends: 30000,
     clearRanchIllustratedNew: 40000,
+    // 旅行面板改为严格串行读多个只读 RPC（避免并发压满网关、心跳超时掉线）：
+    // 单次调用内部可能串 5~8 个 RPC，默认 10s 不够，放宽到与内部 rpc 超时相称的预算。
+    getTravelActivity: 60000,
+    getTravelTrip: 45000,
+    getTravelMemory: 60000,
+    // 牧场只读状态可能等待当前自动化任务结束并恢复场景，默认 10s 容易在后台巡查期间误报超时。
+    getRanchState: 40000,
+    useItem: 40000,
+    // 锁定/解锁是面板写操作，需要排在自动化任务之后执行（内部还会先拉一次背包再发 LockItems/UnlockItems），
+    // 与 useItem 同类：后台巡查占用互斥队列时默认 10s 会直接以 API Timeout 失败，前端只看到「锁定失败」。
+    setItemsLocked: 40000,
+    purchaseMallProduct: 40000,
 };
 
 interface WorkerManagerOptions {
@@ -35,9 +55,9 @@ interface WorkerManagerOptions {
     getOfflineAutoDeleteMs: () => number;
     triggerOfflineReminder: (payload: any) => void;
     sendConfiguredPush?: (payload: any) => Promise<void> | void;
-    onOperationEvent?: (event: any) => void;
     addOrUpdateAccount: (acc: any) => any;
     deleteAccount: (id: string) => void;
+    scheduleAutoRelogin?: (accountId: string, reason: string) => boolean;
     onStatusSync?: (accountId: string, status: any, accountName?: string) => void;
     onWorkerLog?: (entry: any, accountId: string, accountName?: string) => void;
 }
@@ -59,16 +79,16 @@ function createWorkerManager(options: WorkerManagerOptions) {
         getOfflineAutoDeleteMs,
         triggerOfflineReminder,
         sendConfiguredPush,
-        onOperationEvent,
         addOrUpdateAccount,
         deleteAccount,
+        scheduleAutoRelogin,
         onStatusSync,
         onWorkerLog,
     } = options;
     const managerScheduler = createScheduler('worker_manager');
     const useThreadRuntime = runtimeMode === 'thread' && !(processRef as any).pkg && typeof WorkerThread === 'function';
 
-    const managed = Boolean(processRef.env.FARM_SESSION_SOCKET);
+    const managed = Boolean(processRef.env?.FARM_SESSION_SOCKET);
     const tracker = managed && !useThreadRuntime ? new BackendChildTracker(path.join(getRuntimePaths().runtimeDir, 'backend-children.json')) : null;
     let shuttingDown = false;
 
@@ -197,6 +217,7 @@ function createWorkerManager(options: WorkerManagerOptions) {
 
             if (current && current.process === child) {
                 delete workers[account.id];
+                if (!current.stopping) scheduleAutoRelogin?.(String(account.id), `worker_exit:${code}`);
             }
         });
         return true;
@@ -238,6 +259,13 @@ function createWorkerManager(options: WorkerManagerOptions) {
         return startWorker(account, session?.sessionId);
     }
 
+    async function resumeAccountWorker(account: any, shouldResume: () => boolean = () => true): Promise<boolean | null> {
+        if (!managed) return null;
+        const session = findAccountSession(await listHostedSessions(), account);
+        if (!shouldResume()) return false;
+        return session ? startWorker(account, session.sessionId) : null;
+    }
+
     async function stopAccountWorker(account: any) {
         if (!managed) { stopWorker(account.id); return; }
         const worker = workers[account.id];
@@ -251,17 +279,19 @@ function createWorkerManager(options: WorkerManagerOptions) {
         await Promise.all(Object.values(workers).map(worker => endWorker(worker, 'detach')));
     }
 
-    function restartWorker(account: any): void | Promise<void> {
-        if (managed && account) return stopAccountWorker(account).then(() => { startWorker(account); });
+    function restartWorker(account: any, shouldRestart: () => boolean = () => true): void | Promise<void> {
+        if (!shouldRestart()) return;
+        if (managed && account) return stopAccountWorker(account).then(() => { if (shouldRestart()) startWorker(account); });
         if (!account) return;
         const accountId = account.id;
         const worker = workers[accountId];
-        if (!worker) { startWorker(account); return; }
+        if (!worker) { if (shouldRestart()) startWorker(account); return; }
         const proc = worker.process;
         let started = false;
         const startOnce = () => {
             if (started) return;
             started = true;
+            if (!shouldRestart()) return;
             managerScheduler.clear(`restart_fallback_${accountId}`);
             const current = workers[accountId];
             if (!current) { startWorker(account); return; }
@@ -429,6 +459,7 @@ function createWorkerManager(options: WorkerManagerOptions) {
             });
             addAccountLog('kickout_stop', `账号 ${worker.name} 被踢下线，已自动停止`, accountId, worker.name, { reason, reasonCode, diagnostics });
             stopWorker(accountId);
+            scheduleAutoRelogin?.(accountId, `kickout:${reason}`);
         } else if (msg.type === 'account_disconnected') {
             if (worker.terminalHandled) return;
             worker.terminalHandled = true;
@@ -444,7 +475,7 @@ function createWorkerManager(options: WorkerManagerOptions) {
                 }
                 worker.requests.clear();
             }
-            log('系统', `账号 ${worker.name} 连接已断开，已停止运行并等待 Helper 刷新 Code 或重新扫码`, {
+            log('系统', `账号 ${worker.name} 连接已断开，正在按自动刷新设置安排重登`, {
                 accountId: String(accountId),
                 accountName: worker.name,
                 source,
@@ -467,6 +498,7 @@ function createWorkerManager(options: WorkerManagerOptions) {
                 { source, disconnectCode: code, reason, phase, connectionId: Number(msg.connectionId) || 0, diagnostics: msg.diagnostics || null },
             );
             stopWorker(accountId);
+            scheduleAutoRelogin?.(accountId, `disconnect:${source}:${phase}:${code}`);
         } else if (msg.type === 'api_response') {
             const { id, result, error } = msg;
             managerScheduler.clear(`api_timeout_${accountId}_${id}`);
@@ -532,15 +564,6 @@ function createWorkerManager(options: WorkerManagerOptions) {
             })).catch((e: any) => {
                 log('错误', `事件提醒发送异常: ${e && e.message ? e.message : e}`);
             });
-        } else if (msg.type === 'operation_event') {
-            if (typeof onOperationEvent === 'function') {
-                onOperationEvent({
-                    accountId: String(msg.accountId || accountId || ''),
-                    type: String(msg.opType || ''),
-                    count: Number(msg.count) || 0,
-                    scene: msg.scene === 'ranch' ? 'ranch' : 'farm',
-                });
-            }
         } else if (msg.type === 'known_friend_gid_remove') {
             const { getKnownFriendGids, setKnownFriendGids } = require('../models/store');
             const gid: number = Number(msg.gid) || 0;
@@ -580,7 +603,7 @@ function createWorkerManager(options: WorkerManagerOptions) {
         startWorker,
         stopWorker,
         restartWorker,
-        callWorkerApi, startAccountWorker, stopAccountWorker, detachAllWorkers,
+        callWorkerApi, startAccountWorker, resumeAccountWorker, stopAccountWorker, detachAllWorkers,
     };
 }
 

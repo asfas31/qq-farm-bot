@@ -29,3 +29,5 @@ docs/performance-analysis/
 /releases/
 /packages/*/dist/
 .turbo/
+/.env
+/.env.*

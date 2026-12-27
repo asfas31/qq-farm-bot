@@ -1,11 +1,12 @@
 export {};
+const { buildLedgerAttribution } = require('../../utils/ledger-attribution');
 
 /**
  * 以薯换福（2026-11-25 ~ 2026-12-09）。
  *
  * 协议来自两轮实机抓包：活动组 2026111707，主模块 2026111708（type=26）承载
  * 状态槽 field 130 与全部命令。命令走 ActivityService.Operate 的 cmd 字段，
- * 参数与回包挂在 190+cmd 号槽位：
+ * 参数与回包挂在 100+cmd 号槽位：
  *   cmd 91 领每日红薯种子（回包 191：item_id=20307 / count=28）
  *   cmd 92 查指定铺子行情（参数 192.shop_gid；回包 192：价格 / 额度 / 铺主）
  *   cmd 93 卖蜜薯（参数 193：shop_gid + count；回包 193：数量 / 单价 / 总额 / 额度 / 余额）
@@ -66,12 +67,32 @@ const AUTO_BALANCE_STALE_MAX_MS = 60 * 60 * 1000;
 
 /** 好友比价结果缓存时间：cmd 92 是实时行情，短缓存只为防连点刷屏。 */
 const FRIEND_SCAN_TTL_MS = 3 * 60 * 1000;
-const FRIEND_SCAN_DEFAULT_LIMIT = 40;
-const FRIEND_SCAN_MAX_LIMIT = 100;
+// 候选池 = 本账号 + 面板里当天分享过的账号，上限放宽到 200；超出时按轮换窗口扫。
+const FRIEND_SCAN_DEFAULT_LIMIT = 60;
+const FRIEND_SCAN_MAX_LIMIT = 200;
 const FRIEND_SCAN_CONCURRENCY = 4;
-// 2026-11-28 热更：查价/卖薯必须带当天分享标识，且账号可能被限流。
+
+/**
+ * 分享标识失效的业务码：1034184「分享链接已失效，请重新联系店主分享」。
+ *
+ * 2026-11-28 18:00 实测：铺主重新分享一次后，之前那条链接立刻作废。所以「当天 key
+ * 固定不变」只在「对方没再分享」的前提下成立——对方再分享一次，存档里那条就成了死链。
+ * 遇到这个码不能只记一次失败：那条标识已经没用，继续拿它打网关既不拿价、又白增请求量。
+ * 处理方式是直接删存档（对方下次分享会重新落盘），并把它从当轮比价里剔掉。
+ */
+const SHARE_KEY_EXPIRED_CODES = new Set(['1034184']);
+/**
+ * 一轮比价里连续撞到这么多条失效就中止剩余扫描。
+ * 失效成片出现通常不是巧合（服务端换规则、或这一批号被判定异常），
+ * 继续打完只会放大请求量，留给下一轮更安全。
+ */
+const SHARE_KEY_EXPIRED_ABORT = 3;
+/**
+ * 批与批之间的间隔。一轮比价可能连着打十几个 cmd 92，一次性连发在服务端看来
+ * 很像脚本：间隔 350ms 后总耗时只多一点，但请求曲线平滑很多。
+ * 只有一批（<=4 家）时不额外等待，常规比价几乎无感。
+ */
 const FRIEND_SCAN_BATCH_GAP_MS = 350;
-const SHOP_LOOKUP_BLOCK_ABORT = 3;
 
 /**
  * 兑换目录（cmd 97）只下发序号与价格，商品由客户端静态配置按序号映射。
@@ -92,18 +113,6 @@ const YSHF_CATALOG_TEMPLATE: Record<number, { itemId: string; name: string; pric
     10: { itemId: '80001', name: '化肥(1小时)', price: '7000' },
 };
 
-const shareKeyStore = require('../../models/store/yishu-share-keys');
-
-/** 1034184 不是链接失效，而是发起查询的账号被限；绝不能删掉别人能用的标识。 */
-function shopLookupBlockError(error: any): Error | null {
-    const text = `${error?.code || ''} ${error?.message || ''}`;
-    if (!/1034184/.test(text)) return null;
-    return Object.assign(new Error('本账号被限，标识都还在，换账号再查/卖'), {
-        code: 'YSHF_SHOP_LOOKUP_BLOCKED',
-        retryAfterMs: 60_000,
-    });
-}
-
 function createYishuHuanfuActivityService(deps: any) {
     const {
         types,
@@ -123,15 +132,17 @@ function createYishuHuanfuActivityService(deps: any) {
         serializeMutation,
         getActivityCenterSnapshot,
         getUserState,
-        // 好友列表默认懒加载，测试可注入桩函数，避免拉起真实的网关请求。
-        getAllFriends: getAllFriendsDep,
+        // 分享标识存档可注入：测试用内存表，生产走 core/data/yishu_share_keys。
+        shareKeyStore: shareKeyStoreDep,
     } = deps;
 
     // 状态槽 130 的 4 号子槽只保留最近一次动作，不能用它判断“今天是否已领”，
     // 因此每日动作按服务器日期在本地记账，服务端报错时再回滚。
     let seedClaimedDateKey = '';
     let sharedDateKey = '';
-    let friendScanCache: { at: number; dateKey: string; data: any } | null = null;
+    let friendScanCache: { at: number; data: any } | null = null;
+    // 候选池（本账号好友 + 面板其它账号好友）超过单轮上限时的轮换游标。
+    let friendScanRotation = 0;
     // 背包读取失败时保留原因，随快照一起下发，前端可以显示“余额未知”的具体理由。
     let lastBalanceError = '';
     // 前端轮询很密，同一个超时错误 5 分钟内只记一条，避免把日志刷爆后反而看不到别的信息。
@@ -150,6 +161,108 @@ function createYishuHuanfuActivityService(deps: any) {
         return gid === '0' ? '' : gid;
     }
 
+    /**
+     * 本账号今天的分享标识（没有则空串）。
+     * 用来判断「已分享过但标识没落盘」这种情况：这种状态下还能再分享一次，
+     * 只是拿不到暴击加成和种子奖励，但能把标识补回来（当天标识固定不变）。
+     *
+     * 快照会被前端高频轮询，所以这里带一层日期级缓存：同一进程既写又读，
+     * 写入时清掉即可，不必每次轮询都读一遍盘。
+     */
+    let ownKeyMemo: { dateKey: string; gid: string; shareKey: string } | null = null;
+    function ownShareKeyToday(): string {
+        const gid = ownGid();
+        if (!gid) return '';
+        const dateKey = getSystemDateKey();
+        if (ownKeyMemo && ownKeyMemo.gid === gid && ownKeyMemo.dateKey === dateKey) {
+            return ownKeyMemo.shareKey;
+        }
+        let shareKey = '';
+        try {
+            const entry = shareKeyStore()?.findYishuShareKey?.(gid, dateKey);
+            shareKey = String(entry?.shareKey || '');
+        } catch {
+            shareKey = '';
+        }
+        ownKeyMemo = { dateKey, gid, shareKey };
+        return shareKey;
+    }
+
+    /**
+     * 分享标识存档（按 gid 一文件，跨账号可读）。
+     * 走 require 而不是顶层 import：测试环境不落地磁盘，存档层缺失时整条链路要能降级成
+     * 「只能查价、不能卖好友」，而不是让服务创建就失败。
+     */
+    function shareKeyStore(): any {
+        if (shareKeyStoreDep) return shareKeyStoreDep;
+        try {
+            return require('../../models/store/yishu-share-keys');
+        } catch {
+            return null;
+        }
+    }
+
+    /**
+     * 拼好友铺子的分享引用 {activity_id, gid, share_key}。
+     * 只认当天的标识：跨日服务端会换新 key，拿旧 key 卖薯会被拒。
+     * known 传 Map 时按表查（比价一次扫几十家，避免每家读一次盘）。
+     */
+    function shareRefFor(targetGid: string, known?: Map<string, any> | null): any | null {
+        if (!targetGid) return null;
+        const store = shareKeyStore();
+        if (!store) return null;
+        const dateKey = getSystemDateKey();
+        const entry = known ? known.get(targetGid) : store.readYishuShareKey(targetGid);
+        if (!entry || !entry.shareKey) return null;
+        // 存档里没有日期（用户手填/导入）时按当天处理，有日期则必须与今天一致。
+        if (dateKey && entry.dateKey && entry.dateKey !== dateKey) return null;
+        return { activity_id: YSHF_ACTIVITY_ID, gid: targetGid, share_key: entry.shareKey };
+    }
+
+    /**
+     * 这条错误是不是「分享链接已失效」。
+     *
+     * 网关的非零 error_code 以 GatewayError 抛出，code 在 `error.code`（数字或字符串），
+     * 服务端文案在 `error.errorMessage`；但错误经过 worker / IPC 序列化后，也可能只剩
+     * 一句拼好的 `... code=1034184 ...` 的 message。三处都判，避免换个链路就认不出来。
+     */
+    function isShareKeyExpiredError(error: any): boolean {
+        if (!error) return false;
+        const code = String(error?.code ?? '').trim();
+        if (code && SHARE_KEY_EXPIRED_CODES.has(code)) return true;
+        const text = String(error?.errorMessage || error?.message || '');
+        const inText = (text.match(/\bcode=(\d+)\b/) || [])[1];
+        if (inText && SHARE_KEY_EXPIRED_CODES.has(inText)) return true;
+        return /分享链接已失效|重新联系店主分享/.test(text);
+    }
+
+    /**
+     * 把一条已失效的标识从存档里删掉（面板账号下次分享会重新落盘）。
+     * 返回是否真的删掉了文件，用来区分「确实是死链」和「本来就没存档」。
+     */
+    function dropExpiredShareKey(targetGid: string): boolean {
+        if (!targetGid) return false;
+        let removed = false;
+        try {
+            removed = !!shareKeyStore()?.removeYishuShareKey?.(targetGid);
+        } catch {
+            removed = false;
+        }
+        // 少了一家可卖铺子，界面上的比价表要让位给下一次重扫。
+        if (removed) friendScanCache = null;
+        return removed;
+    }
+
+    /** 统一给「链接失效」这个新错误码的文案，界面直接拿去提示。 */
+    function expiredShareKeyError(targetGid: string, removed: boolean, action: string) {
+        return businessError(
+            'YSHF_SHARE_KEY_EXPIRED',
+            `${targetGid} 的分享链接已失效（对方多半重新分享过一次，旧链接会被作废）。`
+            + `${removed ? '已把这条标识移出比价列表。' : ''}`
+            + `${action}让对方重新分享一次铺子，或重新贴一次他刚发的那条链接。`,
+        );
+    }
+
     async function queryYshfGroupReply(): Promise<any> {
         const body = Buffer.from(types.GetGroupRequest.encode(types.GetGroupRequest.create({
             group_id: YSHF_GROUP_ID,
@@ -162,12 +275,31 @@ function createYishuHuanfuActivityService(deps: any) {
         return types.GetGroupReply.decode(replyBody);
     }
 
-    async function operateYshf(requestType: any, payload: any): Promise<any> {
+    /**
+     * 候选池超过本轮上限时的轮换窗口：自己的铺子永远在内，其余按扫描轮次前后滚动，
+     * 几轮下来能把整个候选池覆盖一遍，不会被「永远只扫前 N 个」卡住。
+     */
+    function takeScanWindow(targets: any[], limit: number, hasOwn: boolean): any[] {
+        if (targets.length <= limit) return targets;
+        const ownEntry = hasOwn ? targets[0] : null;
+        const others = hasOwn ? targets.slice(1) : targets.slice();
+        const capacity = Math.max(1, limit - (ownEntry ? 1 : 0));
+        if (others.length <= capacity) return ownEntry ? [ownEntry, ...others] : others;
+        const start = friendScanRotation % others.length;
+        const window: any[] = [];
+        for (let offset = 0; offset < capacity; offset += 1)
+            window.push(others[(start + offset) % others.length]);
+        friendScanRotation = (start + capacity) % others.length;
+        return ownEntry ? [ownEntry, ...window] : window;
+    }
+
+    async function operateYshf(requestType: any, payload: any, ledgerAttribution?: any): Promise<any> {
         const body = Buffer.from(requestType.encode(requestType.create(payload)).finish());
         const { body: replyBody } = await sendMsgAsync(
             'gamepb.activitypb.ActivityService',
             'Operate',
             body,
+            ledgerAttribution ? { ledgerAttribution } : undefined,
         );
         const reply = types.ActivityOperateReply.decode(replyBody);
         if (int64String(reply.activity_id) !== YSHF_ACTIVITY_ID) {
@@ -199,15 +331,20 @@ function createYishuHuanfuActivityService(deps: any) {
             const matched = !!template && template.price === price;
             const itemId = matched ? template.itemId : null;
             const limit = int64String(entry?.limit || '0');
-            // 2026-11-28 15:29 抓包实证：field 6 = 累计已兑次数，剩余可兑 = limit − exchanged。
+            // 6 号位是「累计已兑换次数」。2026-11-28 抓包实证：limit 28、已兑 13 时
+            // 游戏界面显示「限购 15/28」；再兑 3 次后 cmd 96 回包给 16，界面变 12/28。
+            // 之前读的是 5 号位（恒缺省），所以界面上永远显示满额，兑换后也不回写。
             const exchanged = int64String(entry?.exchanged || '0');
-            const remaining = limit && BigInt(limit) >= BigInt(exchanged)
-                ? (BigInt(limit) - BigInt(exchanged)).toString()
-                : limit;
+            const limitValue = BigInt(limit);
+            const usedValue = BigInt(exchanged);
+            const remaining = limitValue > usedValue ? (limitValue - usedValue).toString() : '0';
+            // limit 为 0 表示服务端没下发限额（理论不会），这种情况不拦兑换。
+            const soldOut = limitValue > 0n && remaining === '0';
             return {
                 index,
                 itemId,
                 name: matched ? template.name : '',
+                // 价格变动说明官方换过档位，名字一律留空，避免展示错商品。
                 nameKnown: matched,
                 price,
                 status: int64Number(entry?.status),
@@ -215,7 +352,7 @@ function createYishuHuanfuActivityService(deps: any) {
                 exchanged,
                 remaining,
                 image: itemId ? itemDto({ item_id: itemId, count: '1' }).image : '',
-                exchangeable: remaining !== '0',
+                exchangeable: !soldOut,
             };
         });
     }
@@ -252,6 +389,10 @@ function createYishuHuanfuActivityService(deps: any) {
         // 进程重启、跨设备、多端操作都能立刻体现。本地记账只作为兜底保留。
         const seedClaimed = !!claims.seed_claimed || seedClaimedDateKey === dateKey;
         const shared = !!claims.share_claimed || sharedDateKey === dateKey;
+        // 今天分享过 ≠ 标识已经落盘。进程重启 / 本次热更之前分享的账号，服务端记得
+        // 「已分享」，但本地没有那串 share_key，比价和卖薯都用不了它。
+        // 这种情况允许再分享一次补标识（当天标识固定，只是没有暴击和种子奖励）。
+        const shareKeySaved = !!ownShareKeyToday();
         const shareTimeSec = Number(int64String(shareState.timestamp || '0'));
         const sharedToday = Number.isFinite(shareTimeSec) && shareTimeSec > 0
             && getSystemDateKey(shareTimeSec * 1000) === dateKey;
@@ -270,10 +411,7 @@ function createYishuHuanfuActivityService(deps: any) {
             name: bytesToText(activity.name) || '以薯换福',
             startTime: int64String(activity.begin_time),
             endTime: int64String(activity.end_time),
-            rules: (() => {
-                const content = textContent(activity.extra);
-                return [content.title, ...content.paragraphs].filter(Boolean);
-            })(),
+            rules: textContent(activity.extra),
             active,
             serverTime: String(getServerTimeSec()),
             shop: {
@@ -325,8 +463,8 @@ function createYishuHuanfuActivityService(deps: any) {
                 shared,
                 // 130.2.3 是分享时间戳，落在今天说明今天触发过分享暴击。
                 sharedToday,
-                // 已分享但标识没落盘时仍可「补分享标识」，不必等到明天。
-                shareKeySaved: Boolean(ownGid() && shareKeyStore.getShareKey(ownGid(), dateKey)),
+                // 今天的分享标识有没有落盘：false 时「补标识」还可以再点一次分享。
+                shareKeySaved,
             },
             actions: {
                 claimSeed: {
@@ -340,8 +478,10 @@ function createYishuHuanfuActivityService(deps: any) {
                     availabilityKnown: balances !== null,
                 },
                 share: {
-                    enabled: active && (!shared || !Boolean(ownGid() && shareKeyStore.getShareKey(ownGid(), dateKey))),
-                    available: active && (!shared || !Boolean(ownGid() && shareKeyStore.getShareKey(ownGid(), dateKey))),
+                    // 今天没分享过 → 正常分享（有暴击和种子）；
+                    // 分享过但标识没落盘 → 还能再发一次，只补标识，没有奖励。
+                    enabled: active && (!shared || !shareKeySaved),
+                    available: active && (!shared || !shareKeySaved),
                     availabilityKnown: true,
                 },
                 exchange: {
@@ -366,7 +506,7 @@ function createYishuHuanfuActivityService(deps: any) {
      */
     async function refreshBalances(options: { retries?: number; staleMaxMs?: number } = {}): Promise<Map<string, string> | null> {
         // 在途请求直接复用。注意：复用方拿到的可能是「按更窄窗口判定的 null」，
-        // 自动任务因此在调用处决定重试次数与窗口，避免和界面抢同一个 promise。
+        // 自动任务因此先在调用处决定重试次数与窗口，避免和界面抢同一个 promise。
         if (balanceRefreshingPromise) return balanceRefreshingPromise;
         const retryDelays = options.retries === 0 ? [] : [250, 700];
         const staleMaxMs = options.staleMaxMs ?? BALANCE_STALE_MAX_MS;
@@ -477,7 +617,13 @@ function createYishuHuanfuActivityService(deps: any) {
                         activity_id: YSHF_ACTIVITY_ID,
                         cmd: YSHF_CMD_CLAIM_SEED,
                         params: {},
-                    });
+                    }, buildLedgerAttribution({
+                        domain: 'yishuhuanfu',
+                        defaultSource: '以薯换福',
+                        action: 'claim_seed',
+                        detail: '已领取红薯种子',
+                        summaryAction: '领取红薯种子',
+                    }));
                 } catch (error: any) {
                     const message = String(error?.message || '');
                     // 服务端用 1034177 表示今天已经领过。以前这个码没有映射，前端只能看到
@@ -506,18 +652,21 @@ function createYishuHuanfuActivityService(deps: any) {
      * 查单个铺子的今日行情（cmd 92）。只读，不产生成交，可以拿任意 gid 查，
      * 好友铺子比价就是靠它逐个扫。
      */
-    async function fetchShopQuote(targetGid: string) {
-        const own = targetGid === ownGid();
-        const params: any = { shop_gid: targetGid };
-        if (!own) {
-            // 11-28 热更后，不带标识查别人会被服务端原样返回自己铺子的行情，
-            // 拿这种假数据比价整张表都是错的；宁可不查也不让假数据进表。
-            const record = shareKeyStore.getShareKey(targetGid, getSystemDateKey());
-            if (!record) {
-                throw businessError('YSHF_SHARE_KEY_MISSING', `铺子 ${targetGid} 没有今天的分享标识，请让对方重新分享或手动补录后再查`);
-            }
-            params.shop = { activity_id: YSHF_ACTIVITY_ID, gid: targetGid, share_key: record.shareKey };
+    async function fetchShopQuote(targetGid: string, options: { shareKeys?: Map<string, any> | null } = {}) {
+        const sameAccount = targetGid === ownGid();
+        // 查好友铺子要带对方当天的分享标识（2026-11-28 起服务端校验）；查自己铺子不带。
+        const shopRef = sameAccount ? null : shareRefFor(targetGid, options.shareKeys);
+        // 没有标识时不能发这条请求：cmd 92 现在只认「带了自己标识的别人的 gid」，
+        // 不带 shop 就退回查自己铺子，回包结构与好友铺子一模一样。
+        // 照单全收的后果是把「自己的 441」记成对方的价，整张比价表全是假数据，
+        // 而且卖过去还会被服务端拒——所以这里直接拦住，让上层去补标识。
+        if (!sameAccount && !shopRef) {
+            throw businessError('YSHF_SHARE_KEY_MISSING',
+                `${targetGid} 今天还没有可用的分享标识，查不到对方铺子的行情。`
+                + '先贴对方分享的链接或标识。');
         }
+        const params: any = { shop_gid: targetGid };
+        if (shopRef) params.shop = shopRef;
         let reply: any;
         try {
             reply = await operateYshf(types.YshfShopQueryRequest, {
@@ -526,8 +675,12 @@ function createYishuHuanfuActivityService(deps: any) {
                 params,
             });
         } catch (error: any) {
-            const blocked = shopLookupBlockError(error);
-            if (blocked) throw blocked;
+            // 1034184：对方重新分享过，存档里这条链接已经作废。
+            // 删掉存档再抛出可读错误，下一轮它就不在候选池里了，不会反复拿死链打网关。
+            if (!sameAccount && isShareKeyExpiredError(error)) {
+                const removed = dropExpiredShareKey(targetGid);
+                throw expiredShareKeyError(targetGid, removed, '查价被拒，');
+            }
             throw error;
         }
         const quote = reply?.yshf_shop?.quote;
@@ -550,7 +703,7 @@ function createYishuHuanfuActivityService(deps: any) {
         const canSell = hasCanSell ? !!shopReply.can_sell : null;
         return {
             gid: targetGid,
-            own,
+            own: sameAccount,
             price,
             totalPrice,
             quota,
@@ -558,6 +711,10 @@ function createYishuHuanfuActivityService(deps: any) {
             quotaUsed: (BigInt(cap) - BigInt(quota)).toString(),
             bonus,
             canSell,
+            // 只有拿到对方当天标识才可能查价/卖进去；自家铺子不需要标识。
+            shareKeyKnown: sameAccount || !!shopRef,
+            // 回显这次用的标识，前端「分享标识」那一行要显示出来核对。
+            shareKey: shopRef ? String(shopRef.share_key || '') : '',
             shop: shop ? {
                 gid: int64String(shop.gid),
                 name: shop.name || '',
@@ -589,12 +746,19 @@ function createYishuHuanfuActivityService(deps: any) {
     }
 
     /**
-     * 好友铺子比价：把好友列表里每个 gid 丢给 cmd 92 扫一遍，按收购价从高到低排序。
-     * 这就是外面说的“拿 gid 私自看别人的价”——协议本来就是一个只读查询，
-     * 只要知道 gid 就能查，不需要对方同意，也不占用对方额度。
+     * 可出售铺子的比价：把候选 gid 逐个丢给 cmd 92 扫一遍，按收购价从高到低排序。
      *
-     * 好友列表来自 FriendService/GetAll。单个好友查失败不中断整轮扫描，
-     * 失败项单独计数返回，避免一个失联账号拖垮整张比价表。
+     * 唯一数据源是当天落盘的分享标识表 core/data/yishu_share_keys：
+     * 面板里挂的每个账号每天分享一次，cmd 98 回包里的 {gid, share_key} 自动落盘，
+     * 这张表就是「今天能查价、且能卖进去」的全部铺子。
+     *
+     * 好友列表这条线彻底不走了：2026-11-28 之后 cmd 92 也认标识，
+     * 不带标识去查别人的 gid，服务端直接退回自己铺子的数据，回包结构完全一样，
+     * 分辨不出来。好友的 share_key 根本拿不到，并进候选池只会白跑。
+     *
+     * 所以候选池 = 本账号自己（不需要标识）+ 存档里当天有效的 gid。
+     * 标识只在对方分享的回包里下发、没有按 gid 反查的接口，
+     * 池子有多大完全取决于今天有多少账号分享过。
      */
     async function scanYishuHuanfuFriendShops(options: any = {}) {
         const limitRaw = Number(options?.limit);
@@ -603,10 +767,7 @@ function createYishuHuanfuActivityService(deps: any) {
             : FRIEND_SCAN_DEFAULT_LIMIT;
         const force = options?.force === true;
         const now = Date.now();
-        const dateKey = getSystemDateKey();
-        // 缓存按天和按账号隔离：跨天或换号后，旧的残缺结果不能再喂给新的一天。
-        if (!force && friendScanCache && friendScanCache.dateKey === dateKey
-            && now - friendScanCache.at < FRIEND_SCAN_TTL_MS) {
+        if (!force && friendScanCache && now - friendScanCache.at < FRIEND_SCAN_TTL_MS) {
             return { ...friendScanCache.data, cached: true };
         }
 
@@ -615,77 +776,100 @@ function createYishuHuanfuActivityService(deps: any) {
             throw businessError('YSHF_INACTIVE', '以薯换福活动未在活动期内');
         }
         const own = ownGid();
+        const dateKey = getSystemDateKey();
 
-        let friends: any[] = [];
-        let friendListError = '';
-        try {
-            const loader = typeof getAllFriendsDep === 'function'
-                ? getAllFriendsDep
-                : () => require('../friend/api').getAllFriends(false, 'low');
-            const reply = await loader(false, 'low');
-            if (Array.isArray(reply?.game_friends)) friends = reply.game_friends;
-            else if (Array.isArray(reply?.gameFriends)) friends = reply.gameFriends;
-        } catch (error: any) {
-            friendListError = error?.message || '好友列表获取失败';
-        }
-        const friendByGid = new Map<string, any>();
-        for (const friend of friends) {
-            const gid = int64String(friend?.gid);
-            if (gid && gid !== '0') friendByGid.set(gid, friend);
-        }
+        // 一次读出所有账号落盘的分享标识：按 gid 查表，别让每家铺子都读一次盘。
+        // 这份表本身就是「今天能卖进去的铺子」清单。
+        const shareKeys: Map<string, any> = shareKeyStore()?.listYishuShareKeys?.() || new Map();
+        const keyIsFresh = (entry: any): boolean => {
+            if (!entry?.shareKey) return false;
+            // 存档没日期（手填/导入）按当天算；有日期必须与今天一致。
+            return !(entry.dateKey && dateKey && entry.dateKey !== dateKey);
+        };
 
-        // 11-28 热更后候选池 = 自己 + 当天有分享标识的铺子。好友列表只用来补名字头像，
-        // 拿不到标识的好友即使能查到价也卖不进去，不再进池。
         const targets: any[] = [];
         const seen = new Set<string>();
         if (own) {
-            targets.push({ gid: own, own: true, name: '我的铺子', avatar: '', level: '0', hasShareKey: true });
+            // 自家铺子不需要标识（查/卖自己都不带 shop），但界面上要把自己的标识显示出来，
+            // 方便对照别人贴进来的链接，所以照样下发。
+            targets.push({
+                gid: own,
+                own: true,
+                name: '我的铺子',
+                avatar: '',
+                level: '0',
+                via: 'own',
+                shareKey: ownShareKeyToday(),
+                shareKeySource: 'share',
+            });
             seen.add(own);
         }
-        for (const record of shareKeyStore.listShareKeys(dateKey)) {
-            const gid = String(record.gid || '');
+        let sellableCount = 0;
+        // 存档里但日期对不上的：这些账号今天还没重新分享，需要提示用户去点一次分享。
+        let staleKeyCount = 0;
+        for (const [gid, entry] of shareKeys) {
             if (!gid || gid === '0' || seen.has(gid)) continue;
+            if (!keyIsFresh(entry)) {
+                staleKeyCount += 1;
+                continue;
+            }
             seen.add(gid);
-            const friend = friendByGid.get(gid) || {};
+            sellableCount += 1;
             targets.push({
                 gid,
                 own: false,
-                name: friend.remark || friend.name || gid,
-                avatar: friend.avatar_url || '',
-                level: int64String(friend.level),
-                hasShareKey: true,
-                shareKeySource: record.source,
-                shareKey: record.shareKey,
+                // 名字靠 cmd 92 回包里的铺主信息补，界面没有名字时会退化成显示 GID。
+                name: '',
+                avatar: '',
+                level: '0',
+                via: 'panel',
+                // 原样下发，界面要把它显示出来：用户靠这串值核对「这家到底是哪个账号、
+                // 是不是自己手填的那条」，排错时不用去翻 data/yishu_share_keys 目录。
+                shareKey: String(entry.shareKey || ''),
+                shareKeySource: entry.source === 'manual' ? 'manual' : 'share',
             });
         }
-        const slice = targets.slice(0, limit);
+        // 不再碰好友列表：好友的 share_key 拿不到，并进来也查不了价、卖不进去，
+        // 纯属白跑。候选池完全由「今天落到存档里的 gid + 标识」决定。
+        const slice = takeScanWindow(targets, limit, !!own);
 
         const shops: any[] = [];
-        const blockedShops: any[] = [];
+        // 本轮撞到「分享链接已失效」的铺子。它们的存档已经被删掉，
+        // 界面要单独提示一句「让对方重新分享」，而不是混进 failed 里当成网络错误。
+        const expiredShops: Array<{ gid: string; name: string }> = [];
         let failed = 0;
+        let attempted = 0;
         let failureMessage = '';
-        let aborted = false;
-        for (let start = 0; start < slice.length && !aborted; start += FRIEND_SCAN_CONCURRENCY) {
+        for (let start = 0; start < slice.length; start += FRIEND_SCAN_CONCURRENCY) {
+            // 失效成片出现就停手：这不是偶发的单条死链，继续打完只会放大请求量，
+            // 反而更像异常流量。剩下的留给下一轮（那时存档已清，不会再撞）。
+            if (expiredShops.length >= SHARE_KEY_EXPIRED_ABORT) break;
+            // 批次之间喘口气：一轮十几家连着打最容易像脚本，隔一下请求曲线平滑很多。
+            if (start > 0) await new Promise(resolve => setTimeout(resolve, FRIEND_SCAN_BATCH_GAP_MS));
             const batch = slice.slice(start, start + FRIEND_SCAN_CONCURRENCY);
-            const settled = await Promise.allSettled(batch.map(entry => fetchShopQuote(entry.gid)));
+            attempted += batch.length;
+            const settled = await Promise.allSettled(batch.map(entry => fetchShopQuote(entry.gid, { shareKeys })));
             settled.forEach((result, index) => {
                 const entry = batch[index];
                 if (result.status === 'rejected') {
-                    const error: any = result.reason;
-                    // 1034184 是「本账号被限」，不是链接失效；标识仍然有效，
-                    // 换账号还能用，所以绝不在这里删存档。
-                    if (error?.code === 'YSHF_SHOP_LOOKUP_BLOCKED' || /1034184/.test(`${error?.code || ''} ${error?.message || ''}`)) {
-                        blockedShops.push({ gid: entry.gid, name: entry.name || entry.gid, message: error?.message || '本账号被限' });
-                        if (!failureMessage) failureMessage = error?.message || '本账号被限，换账号再扫';
-                        if (blockedShops.length >= SHOP_LOOKUP_BLOCK_ABORT) aborted = true;
+                    const reason = result.reason;
+                    if (reason?.code === 'YSHF_SHARE_KEY_EXPIRED') {
+                        expiredShops.push({ gid: entry.gid, name: entry.name || '' });
+                        if (!failureMessage) failureMessage = reason.message;
                         return;
                     }
                     failed += 1;
-                    if (!failureMessage) failureMessage = error?.message || '铺子行情查询失败';
+                    if (!failureMessage) failureMessage = reason?.message || '铺子行情查询失败';
                     return;
                 }
+                const quotedOwner = result.value.shop;
                 shops.push({
                     ...entry,
+                    // 其它账号好友在这里没有本地名字：cmd 92 回包自带铺主昵称 / 头像 / 等级，
+                    // 用它补齐，界面上就不用只显示一串 GID。
+                    name: entry.name || quotedOwner?.name || '',
+                    avatar: entry.avatar || quotedOwner?.avatar || '',
+                    level: entry.level && entry.level !== '0' ? entry.level : (quotedOwner?.level || '0'),
                     price: result.value.price,
                     totalPrice: result.value.totalPrice,
                     quota: result.value.quota,
@@ -693,13 +877,12 @@ function createYishuHuanfuActivityService(deps: any) {
                     quotaUsed: result.value.quotaUsed,
                     bonus: result.value.bonus,
                     canSell: result.value.canSell,
+                    // 没有对方当天的分享标识时，只能查价、不能卖（服务端会拒）。
+                    shareKeyKnown: result.value.shareKeyKnown !== false,
                     // 自家铺子不占好友额度：界面显示「不限」，也只能靠 can_sell 判断能不能卖。
                     unlimited: result.value.own === true,
                 });
             });
-            if (start + FRIEND_SCAN_CONCURRENCY < slice.length && !aborted) {
-                await new Promise(resolve => setTimeout(resolve, FRIEND_SCAN_BATCH_GAP_MS));
-            }
         }
 
         // 按游戏界面显示的成交价（基础价 + 加成）排序，而不是只比基础价。
@@ -714,22 +897,32 @@ function createYishuHuanfuActivityService(deps: any) {
             shops,
             best: shops[0] || null,
             ownShop: shops.find(entry => entry.own) || null,
-            scanned: slice.length,
+            scanned: attempted,
             failed,
-            blockedShops,
-            blockedKeyCount: blockedShops.length,
-            aborted,
+            // 分享链接已失效的铺子：存档已删，需要对方重新分享一次才能回到比价池。
+            expiredShops,
+            expiredKeyCount: expiredShops.length,
+            // 存档里存在但日期对不上的标识数：这些账号今天还没重新分享，重分享后自动回到比价池。
+            staleKeyCount,
+            // 候选池 = 本账号 + 有当天分享标识、能查能卖的账号。
             friendCount: targets.length - (own ? 1 : 0),
-            friendListError,
+            panelFriendCount: sellableCount,
+            candidateCount: targets.length - (own ? 1 : 0),
+            // 候选池超过本轮上限时按轮换窗口扫，这里告诉界面还有多少没轮到。
+            pendingCount: Math.max(0, targets.length - (own ? 1 : 0) - slice.filter(entry => !entry.own).length),
+            limit,
             message: shops.length === 0
-                ? (failureMessage || friendListError || '没有可查询的铺子（请先分享或补录当天的分享标识）')
-                : `已扫描 ${shops.length} 个铺子，最高收购价 ${shops[0].totalPrice}`
-                    + (blockedShops.length ? `；${blockedShops.length} 家本账号被限，标识都还在，换账号再扫` : ''),
+                ? (expiredShops.length
+                    ? `${expiredShops.length} 家铺子的分享链接已失效（对方重新分享过），让对方重新分享一次再比价`
+                    : '没有可比的铺子：先让面板里的账号各分享一次铺子，面板外的好友贴一次分享链接')
+                : `已扫描 ${shops.length} 个铺子${sellableCount ? `（含其它账号 ${sellableCount} 个）` : ''}，`
+                    + `最高收购价 ${shops[0].totalPrice}`
+                    + (expiredShops.length ? `；${expiredShops.length} 家分享链接失效已移出` : ''),
             errorMessage: failureMessage,
             cached: false,
             scannedAt: now,
         };
-        friendScanCache = { at: now, dateKey, data };
+        friendScanCache = { at: now, data };
         return data;
     }
 
@@ -776,7 +969,19 @@ function createYishuHuanfuActivityService(deps: any) {
             // 卖给好友铺子前先查一次行情（cmd 92）：确认铺主 gid 与请求一致、
             // 对方现在收不收（can_sell）、剩余接收额度够用，避免“卖出去才发现
             // 铺子不是这个人的 / 已经收满关张”。自己的铺子不限量，不需要这一步。
+            //
+            // 2026-11-28 起，卖给好友还多了一道服务端校验：必须带上对方当天的分享标识
+            // （分享卡片里的 share_key）。没有标识就一定会被拒，与其发一条注定失败的
+            // 写请求，不如在这里直接说清原因。
+            const shopRef = targetGid === own ? null : shareRefFor(targetGid);
             if (targetGid !== own) {
+                if (!shopRef) {
+                    throw businessError(
+                        'YSHF_SHARE_KEY_MISSING',
+                        `${targetGid} 今天还没有可用的分享标识，卖不进去。让对方在游戏里分享一次铺子，`
+                        + '或把对方分享的铺子卡片/链接里的标识填进来后再试',
+                    );
+                }
                 const quote = await fetchShopQuote(targetGid);
                 if (!quote.shop || quote.shop.gid !== targetGid) {
                     throw businessError('YSHF_SHOP_UNKNOWN', `无法确认铺子 ${targetGid} 的主人，本次未出售`);
@@ -797,30 +1002,36 @@ function createYishuHuanfuActivityService(deps: any) {
                 }
             }
 
-            const params: any = { shop_gid: targetGid, count };
-            if (targetGid !== own) {
-                const record = shareKeyStore.getShareKey(targetGid, getSystemDateKey());
-                if (!record) {
-                    throw businessError('YSHF_SHARE_KEY_MISSING', `铺子 ${targetGid} 没有今天的分享标识，不能卖薯`);
-                }
-                params.shop = { activity_id: YSHF_ACTIVITY_ID, gid: targetGid, share_key: record.shareKey };
-            }
+            const sellParams: any = { shop_gid: targetGid, count };
+            if (shopRef) sellParams.shop = shopRef;
+            const isOwn = targetGid === own;
             let reply: any;
             try {
                 reply = await operateYshf(types.YshfSellRequest, {
                     activity_id: YSHF_ACTIVITY_ID,
                     cmd: YSHF_CMD_SELL,
-                    params,
-                });
+                    params: sellParams,
+                }, buildLedgerAttribution({
+                    domain: 'yishuhuanfu',
+                    defaultSource: '以薯换福',
+                    action: 'sell',
+                    detail: `已出售蜜薯×${count}（获得福气币）`,
+                    summaryAction: '出售蜜薯',
+                }));
             } catch (error: any) {
-                const blocked = shopLookupBlockError(error);
-                if (blocked) throw blocked;
+                // 上面那次 cmd 92 用同一条标识能查到价，接着卖却回 1034184：
+                // 说明对方在这两步之间重新分享了（或者两个请求被差别对待）。
+                // 一律按「此链接作废」处理，删存档 + 给可读原因，别让用户对着
+                // 「分享链接已失效，请重新联系店主分享」猜。
+                if (!isOwn && isShareKeyExpiredError(error)) {
+                    const removed = dropExpiredShareKey(targetGid);
+                    throw expiredShareKeyError(targetGid, removed, '售卖被拒，');
+                }
                 throw error;
             }
             const result = reply?.yshf_sell;
             // 成交会改变目标铺子的剩余额度与自己的福气币，比价缓存必须失效。
             friendScanCache = null;
-            const isOwn = targetGid === own;
             const soldCount = result ? int64String(result.count) : count;
             const price = result ? int64String(result.price) : '0';
             const total = result ? int64String(result.total) : '0';
@@ -915,7 +1126,13 @@ function createYishuHuanfuActivityService(deps: any) {
                 activity_id: YSHF_ACTIVITY_ID,
                 cmd: YSHF_CMD_CLAIM_COMMISSION,
                 params: {},
-            });
+            }, buildLedgerAttribution({
+                domain: 'yishuhuanfu',
+                defaultSource: '以薯换福',
+                action: 'claim_commission',
+                detail: '已领取收购提成（福气币）',
+                summaryAction: '领取收购提成',
+            }));
             const result = reply?.yshf_commission;
             const amount = result ? int64String(result.amount) : '0';
             return {
@@ -963,11 +1180,11 @@ function createYishuHuanfuActivityService(deps: any) {
                 throw businessError('YSHF_CATALOG_ENTRY_NOT_FOUND', `兑换目录里没有第 ${index} 档商品`);
             }
             const cost = BigInt(goods.price) * BigInt(count);
-            // limit 是上限，exchanged 是累计已兑；剩余可兑 = limit − exchanged。
             const limit = BigInt(goods.limit || '0');
-            const exchanged = BigInt(goods.exchanged || '0');
-            const remaining = limit > exchanged ? limit - exchanged : 0n;
-            if (remaining > 0n && BigInt(count) > remaining) {
+            // remaining = limit − 已兑换次数（见 catalogDto），超了服务端会整单拒绝，
+            // 这里提前拦住；以前拿 limit 当剩余量，兑满后还能点、点了才报错。
+            const remaining = BigInt(goods.remaining || '0');
+            if (limit > 0n && BigInt(count) > remaining) {
                 throw businessError('YSHF_EXCEED_LIMIT', `本档剩余可兑换 ${remaining} 次，本次选择了 ${count} 次`);
             }
             const balance = snapshot.luckCoin.balance;
@@ -975,33 +1192,50 @@ function createYishuHuanfuActivityService(deps: any) {
                 throw businessError('INSUFFICIENT_YSHF_LUCK_COIN', `福气币不足，需要 ${cost}，当前 ${balance}`);
             }
 
+            const goodsName = goods.name || `物品 #${goods.itemId || index}`;
             const reply = await operateYshf(types.YshfExchangeRequest, {
                 activity_id: YSHF_ACTIVITY_ID,
                 cmd: YSHF_CMD_EXCHANGE,
                 params: { index, count },
-            });
+            }, buildLedgerAttribution({
+                domain: 'yishuhuanfu',
+                defaultSource: '以薯换福',
+                action: 'exchange',
+                detail: `已兑换「${goodsName}」×${count}`,
+                summaryAction: `兑换「${goodsName}」`,
+                goodsId: goods.itemId || index,
+            }));
             const result = reply?.yshf_exchange;
             const grant = result?.grant;
             const itemId = grant ? int64String(grant.item_id) : (goods.itemId || '');
             const granted = grant ? int64String(grant.count) : count;
             const nextBalance = result ? int64String(result.balance) : null;
+            // 兑换后要把这一档的剩余次数写回界面：服务端 cmd 96 回包的 5 号位就是
+            // 「兑换后累计已兑次数」（实测 13 + 3 = 16），直接用它，比本地 +count 可靠。
+            const exchangedAfter = result && int64String(result.exchanged) !== '0'
+                ? int64String(result.exchanged)
+                : (BigInt(goods.exchanged || '0') + BigInt(granted)).toString();
+            const limitValue = BigInt(goods.limit || '0');
+            const remainingAfter = limitValue > BigInt(exchangedAfter)
+                ? (limitValue - BigInt(exchangedAfter)).toString()
+                : '0';
+            // 目录是独立命令（cmd 97），不在活动快照里；这里把本档的最新剩余次数带回去，
+            // 前端兑换成功后再拉一次目录，其余档位也会一起对齐（见 store 的兑换动作）。
             return {
                 index: Number(index),
                 count: granted,
                 itemId,
                 // 静态表与回包 item_id 不一致说明官方换过档位，标记出来供前端提示。
                 itemIdMatched: goods.itemId === null || goods.itemId === '',
-                exchanged: result ? int64String(result.exchanged) : exchanged.toString(),
-                remaining: result && goods.limit
-                    ? (BigInt(goods.limit) > BigInt(int64String(result.exchanged))
-                        ? (BigInt(goods.limit) - BigInt(int64String(result.exchanged))).toString()
-                        : '0')
-                    : goods.remaining,
                 price: result ? int64String(result.price) : goods.price,
                 cost: cost.toString(),
                 balance: nextBalance,
+                limit: goods.limit,
+                exchanged: exchangedAfter,
+                remaining: remainingAfter,
                 reward: itemId ? itemDto({ item_id: itemId, count: granted }) : null,
-                message: `兑换成功：${goods.nameKnown ? goods.name : `第 ${index} 档`} × ${granted}`,
+                message: `兑换成功：${goods.nameKnown ? goods.name : `第 ${index} 档`} × ${granted}`
+                    + `（本档还剩 ${remainingAfter} 次）`,
                 snapshot: await getActivityCenterSnapshot(),
             };
         });
@@ -1014,18 +1248,24 @@ function createYishuHuanfuActivityService(deps: any) {
             if (!snapshot.active) {
                 throw businessError('YSHF_INACTIVE', '以薯换福活动未在活动期内');
             }
-            // 已分享但标识没落盘时允许再点一次「补分享标识」：当天再分享仍成功，
-            // 只是没有暴击加成和种子奖励；标识固定不变，补一次就够。
-            const shareKeySaved = Boolean(ownGid() && shareKeyStore.getShareKey(ownGid(), getSystemDateKey()));
-            if (snapshot.daily.shared && shareKeySaved) {
-                throw businessError('YSHF_SHARE_ALREADY_DONE', '今日已经分享过铺子，暴击涨价每日只触发一次');
+            // 已分享 + 标识已落盘：再发一次纯属浪费，暴击和种子都不会再来。
+            // 已分享 + 标识没落盘：放行，这次只要那串 share_key（当天标识固定不变）。
+            const rewardless = snapshot.daily.shared;
+            if (rewardless && snapshot.daily.shareKeySaved) {
+                throw businessError('YSHF_SHARE_ALREADY_DONE', '今天已经分享过，且标识已落盘，不需要再分享');
             }
 
             const reply = await operateYshf(types.YshfShareRequest, {
                 activity_id: YSHF_ACTIVITY_ID,
                 cmd: YSHF_CMD_SHARE,
                 params: {},
-            });
+            }, buildLedgerAttribution({
+                domain: 'yishuhuanfu',
+                defaultSource: '以薯换福',
+                action: 'share',
+                detail: '已分享店铺',
+                summaryAction: '分享店铺',
+            }));
             sharedDateKey = getSystemDateKey();
             // 分享暴击会抬高本人铺子收购价，比价里的自己那行要跟着变。
             friendScanCache = null;
@@ -1062,38 +1302,119 @@ function createYishuHuanfuActivityService(deps: any) {
             const share = reply?.yshf_share;
             const grant = share?.grant;
             const count = grant ? int64String(grant.count) : YSHF_SHARE_SEED_FALLBACK;
-            // cmd 98 回包 5 号位 shop_ref.share_key 才是要回传的 UUID；
-            // 2 号位是 32 位十六进制邀请码，不是同一个值。
-            const shareKey = String(share?.shop?.shop_ref?.share_key || '').trim();
-            const gid = ownGid();
-            const dateKey = getSystemDateKey();
-            if (gid && shareKey) {
-                try {
-                    shareKeyStore.saveShareKey(gid, shareKey, dateKey, 'share');
-                } catch (error: any) {
-                    // 手填不能覆盖服务端权威值，这里本来就是服务端值，不该走到该分支。
-                    try {
-                        require('../../utils/utils').logWarn('以薯换福标识落盘失败', { error: error?.message || String(error) });
-                    } catch {
-                        // 日志失败不影响主流程
-                    }
-                }
+            // 分享回包的 5 号位才是分享卡片里的铺子标识（UUID），别人点卡片卖薯要用它。
+            // 2 号位是 GetShareKey 那种 32 位邀请码，回传它服务端不认。
+            const shopRef = share?.shop?.shop_ref;
+            const shareKey = String(shopRef?.share_key || '');
+            const shareKeyGid = int64String(shopRef?.gid || '0');
+            const keyGid = shareKeyGid && shareKeyGid !== '0' ? shareKeyGid : ownGid();
+            let shareKeySaved = false;
+            if (shareKey && keyGid) {
+                // 落盘后，面板里其它账号扫描比价时就能拿这个标识卖进本账号的铺子。
+                shareKeySaved = !!shareKeyStore()?.writeYishuShareKey?.(keyGid, {
+                    shareKey,
+                    activityId: YSHF_ACTIVITY_ID,
+                    // 标识每天换新，按服务器日期记账，跨日自动失效。
+                    dateKey: getSystemDateKey(),
+                    source: 'share',
+                });
+                // 自己那串变了就作废快照用的缓存，界面下一轮就能看到 daily.shareKeySaved=true。
+                ownKeyMemo = null;
             }
-            friendScanCache = null;
             return {
                 count,
                 seedReward: grant ? itemDto({ item_id: int64String(grant.item_id), count }) : null,
                 price: share ? int64String(share.price) : snapshot.shop.price,
                 shareKey,
+                shareKeyGid: keyGid,
+                shareKeySaved,
+                // true 表示这次是「已分享过、只为补标识」，没有暴击加成与种子奖励。
+                rewardless,
                 shareReported,
                 shareReportError,
-                rewardless: snapshot.daily.shared && !shareKeySaved,
-                message: snapshot.daily.shared
-                    ? `已补录今日分享标识${shareKey ? `（${shareKey}）` : ''}，本次没有暴击加成和种子奖励`
+                message: rewardless
+                    ? (shareKeySaved
+                        ? '今天已经分享过，这次只补了分享标识（没有暴击加成和种子奖励）'
+                        : '今天已经分享过，回包里没带分享标识（没有暴击加成和种子奖励）')
                     : (count === '0' ? '铺子分享成功' : `铺子分享成功，额外获得 ${count} 个红薯种子`),
                 snapshot: options.withSnapshot === false ? null : await getActivityCenterSnapshot(),
             };
         });
+    }
+
+    /**
+     * 手动导入好友的分享标识。
+     * 服务端没有「按 gid 查好友分享标识」的接口，标识只在对方分享的卡片/链接里，
+     * 面板账号之间的标识会自动落盘，面板外的真人好友只能靠这个入口补一次。
+     * 接受整条分享链接、卡片文本，或直接粘贴 32 位十六进制 / UUID。
+     *
+     * 同一 gid 当天标识固定、第二天换新，所以不需要反复导入：
+     * 账号自己分享过的那条是权威值（不能手填覆盖），手填值之间可以互相改。
+     */
+    async function importYishuHuanfuShareKey(gidInput: unknown, textInput: unknown) {
+        const gid = positiveDecimal(gidInput, 'INVALID_YSHF_SHOP_GID', 'gid');
+        if (!gid) throw businessError('YSHF_GID_UNKNOWN', '缺少铺主 GID');
+        const store = shareKeyStore();
+        if (!store) throw businessError('YSHF_SHARE_KEY_STORE_MISSING', '分享标识存档不可用');
+        const shareKey = store.normalizeShareKey(textInput);
+        if (!shareKey) {
+            throw businessError(
+                'INVALID_YSHF_SHARE_KEY',
+                '没从这段内容里认出分享标识（应为 32 位十六进制或 8-4-4-4-12 的 UUID）',
+            );
+        }
+        // 同一 gid 当天只有一个固定标识，第二天才换新。所以「账号自己分享落盘」的那条
+        // 是服务端下发的权威值：手填不能覆盖它，否则一条贴错的链接会把当天唯一正确的
+        // 标识换掉，这一天都卖不进去。手填只用来补「自己没分享过、拿不到标识」的铺子，
+        // 手填值之间允许互相覆盖（贴错了要能改）。
+        const existing = typeof store.readYishuShareKey === 'function'
+            ? store.readYishuShareKey(gid)
+            : null;
+        if (existing?.shareKey === shareKey) {
+            friendScanCache = null;
+            return { gid, shareKey, unchanged: true, message: `${gid} 今天的分享标识没变，已确认` };
+        }
+        if (existing?.shareKey
+            && existing.source !== 'manual'
+            && (!existing.dateKey || existing.dateKey === getSystemDateKey())) {
+            throw businessError(
+                'YSHF_SHARE_KEY_LOCKED',
+                `${gid} 今天已经自己分享过，标识以它下发的为准，手填的值不会覆盖它`,
+            );
+        }
+        const saved = store.writeYishuShareKey(gid, {
+            shareKey,
+            activityId: YSHF_ACTIVITY_ID,
+            dateKey: getSystemDateKey(),
+            source: 'manual',
+        });
+        if (!saved) throw businessError('YSHF_SHARE_KEY_SAVE_FAILED', '分享标识没能写入存档');
+        // 标识变了，「这家铺子能不能卖」的判断要重算，缓存必须失效。
+        friendScanCache = null;
+        ownKeyMemo = null;
+        return { gid, shareKey, message: `已记录 ${gid} 今日的分享标识` };
+    }
+
+    /**
+     * 把某家铺子从比价池里移除（删掉它的分享标识存档）。
+     * 比价池完全由存档决定，删掉这条自然就没了。
+     * 面板账号下次分享会重新落盘，所以这里只是「这次不想看它」，不是永久屏蔽。
+     */
+    async function forgetYishuHuanfuShareKey(gidInput: unknown) {
+        const gid = positiveDecimal(gidInput, 'INVALID_YSHF_SHOP_GID', 'gid');
+        if (!gid) throw businessError('YSHF_GID_UNKNOWN', '缺少要移除的铺主 GID');
+        const store = shareKeyStore();
+        if (!store) throw businessError('YSHF_SHARE_KEY_STORE_MISSING', '分享标识存档不可用');
+        const removed = typeof store.removeYishuShareKey === 'function'
+            ? !!store.removeYishuShareKey(gid)
+            : false;
+        friendScanCache = null;
+        if (gid === ownGid()) ownKeyMemo = null;
+        return {
+            gid,
+            removed,
+            message: removed ? `已把 ${gid} 移出比价列表` : `${gid} 本来就不在比价列表里`,
+        };
     }
 
     // 进程起来后先预热一次背包。首个快照最容易被网关并发挤掉，而这时进程里还没有
@@ -1102,34 +1423,6 @@ function createYishuHuanfuActivityService(deps: any) {
         void refreshBalances();
     }, 1200);
     if (typeof warmupTimer?.unref === 'function') warmupTimer.unref();
-
-    /** 手动补录/覆盖某家铺子当天的分享标识（服务端权威值不允许被手填覆盖）。 */
-    async function importYishuHuanfuShareKey(gidInput: unknown, keyInput: unknown) {
-        const gid = positiveDecimal(gidInput, 'INVALID_YSHF_SHOP_GID', 'gid');
-        const dateKey = getSystemDateKey();
-        const record = shareKeyStore.saveShareKey(gid, keyInput, dateKey, 'manual');
-        if (!record) throw businessError('YSHF_SHARE_KEY_INVALID', '分享标识为空或格式不合法');
-        friendScanCache = null;
-        return {
-            gid,
-            shareKey: record.shareKey,
-            source: record.source,
-            dateKey,
-            message: `已补录铺子 ${gid} 当天的分享标识`,
-        };
-    }
-
-    /** 移出比价：只删本地标识存档，面板账号下次分享还会重新落盘。 */
-    async function forgetYishuHuanfuShareKey(gidInput: unknown) {
-        const gid = positiveDecimal(gidInput, 'INVALID_YSHF_SHOP_GID', 'gid');
-        const removed = shareKeyStore.removeShareKey(gid);
-        friendScanCache = null;
-        return { gid, removed, message: removed ? `已把铺子 ${gid} 移出比价列表` : `铺子 ${gid} 本来就不在比价列表里` };
-    }
-
-    function listYishuHuanfuShareKeys() {
-        return { keys: shareKeyStore.listShareKeys(getSystemDateKey()), dateKey: getSystemDateKey() };
-    }
 
     return {
         getCurrentYishuHuanfuActivity,
@@ -1145,7 +1438,6 @@ function createYishuHuanfuActivityService(deps: any) {
         shareYishuHuanfuShop,
         importYishuHuanfuShareKey,
         forgetYishuHuanfuShareKey,
-        listYishuHuanfuShareKeys,
     };
 }
 

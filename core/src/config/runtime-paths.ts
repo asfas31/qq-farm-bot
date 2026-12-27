@@ -35,7 +35,9 @@ function getWebRootInfo() {
 }
 
 function getDataDir(): string {
-    return process.env.FARM_DATA_DIR ? path.resolve(process.env.FARM_DATA_DIR) : path.join(getAppRootForWritable(), 'data');
+    const override = String(process.env.FARM_DATA_DIR || '').trim();
+    if (override) return path.resolve(override);
+    return path.join(getAppRootForWritable(), 'data');
 }
 
 function ensureDataDir(): string {

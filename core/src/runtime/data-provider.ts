@@ -17,9 +17,15 @@ interface DataProviderOptions {
     broadcastConfigToWorkers: (accountId?: string) => void;
     buildConfigSnapshotForAccount: (accountId: string) => any;
     broadcastGameConfigReload?: () => void;
-    startWorker: (account: any) => boolean | Promise<boolean>;
+    startWorker: (account: any, useExistingCode?: boolean) => boolean | Promise<boolean>;
     stopWorker: (account: any) => void | Promise<void>;
-    restartWorker: (account: any) => void | Promise<void>;
+    restartWorker: (account: any, useExistingCode?: boolean) => any;
+    prepareAccountForStart?: (id: string, options?: any) => Promise<any>;
+    onManualStart?: (id: string) => void;
+    onManualStop?: (id: string) => void;
+    rescheduleAutoCodeRefresh?: (id: string) => void;
+    refreshAccountCode?: (id: string, reason?: string) => Promise<boolean>;
+    onWxCredentialBound?: (id: string, status?: any) => void;
 }
 
 function createDataProvider(options: DataProviderOptions) {
@@ -41,7 +47,28 @@ function createDataProvider(options: DataProviderOptions) {
         startWorker,
         stopWorker,
         restartWorker,
+        prepareAccountForStart, onManualStart, onManualStop,
     } = options;
+
+    const startIntent = new Map<string, number>();
+
+    function nextIntent(accountId: string): number {
+        const key = String(accountId || '');
+        const next = (startIntent.get(key) || 0) + 1;
+        startIntent.set(key, next);
+        return next;
+    }
+
+    function isCurrentIntent(accountId: string, value: number): boolean {
+        return (startIntent.get(String(accountId || '')) || 0) === value;
+    }
+
+    async function prepareForStart(account: any, accountId: string, freshCode: boolean, failureMessage: string): Promise<any> {
+        if (typeof prepareAccountForStart !== 'function') return account;
+        const prepared = await prepareAccountForStart(accountId, { freshCode });
+        if (!prepared) throw new Error(failureMessage);
+        return prepared;
+    }
 
     function getStoredAccountsList(): any[] {
         const data = getAccounts();
@@ -60,7 +87,11 @@ function createDataProvider(options: DataProviderOptions) {
     }
 
     return {
+        onWxCredentialBound: (id: string, status?: any) => options.onWxCredentialBound?.(id, status),
         resolveAccountId: (accountRef: string) => resolveAccountRefId(accountRef),
+        // 调试抓包：把裸发协议请求转发到指定账号的 worker（那里持有游戏连接）。
+        rawProto: (accountRef: string, service: string, method: string, payloadHex: string, timeoutMs: number) =>
+            callWorkerApi(resolveAccountRefId(accountRef), 'rawProto', service, method, payloadHex, timeoutMs),
 
         getStatus: (accountRef: string) => {
             const accountId = resolveAccountRefId(accountRef);
@@ -128,6 +159,34 @@ function createDataProvider(options: DataProviderOptions) {
         getFriendsCache: (accountRef: string, withStatus = false) => callWorkerApi(resolveAccountRefId(accountRef), 'getFriendsCache', withStatus),
         clearFriendsCache: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'clearFriendsCache'),
         getInteractRecords: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getInteractRecords'),
+        // 密友：读概览与写操作都走同一账号进程，避免主进程直接持有连接。
+        getCloseFriendOverview: (accountRef: string, force?: boolean) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'getCloseFriendOverview', force === true)
+        ),
+        applyCloseFriend: (accountRef: string, gid: unknown, relationType?: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'applyCloseFriend', gid, relationType)
+        ),
+        acceptCloseFriend: (accountRef: string, gid: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'acceptCloseFriend', gid)
+        ),
+        rejectCloseFriend: (accountRef: string, gid: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'rejectCloseFriend', gid)
+        ),
+        dissolveCloseFriend: (accountRef: string, gid: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'dissolveCloseFriend', gid)
+        ),
+        setCloseFriendRemark: (accountRef: string, gid: unknown, remark: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'setCloseFriendRemark', gid, remark)
+        ),
+        claimCloseFriendReward: (accountRef: string, gid: unknown, eventType: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'claimCloseFriendReward', gid, eventType)
+        ),
+        markCloseFriendInteractionsViewed: (accountRef: string, page: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'markCloseFriendInteractionsViewed', page)
+        ),
+        markCloseFriendApplicationsViewed: (accountRef: string, gids: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'markCloseFriendApplicationsViewed', gids)
+        ),
         getFriendLands: (accountRef: string, gid: number) => callWorkerApi(resolveAccountRefId(accountRef), 'getFriendLands', gid, true),
         getFriendInteractionItems: (accountRef: string) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'getFriendInteractionItems', true)
@@ -143,6 +202,12 @@ function createDataProvider(options: DataProviderOptions) {
         ),
         useSelfInteractionItemBatch: (accountRef: string, itemId: unknown, landIds: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'useSelfInteractionItemBatch', itemId, landIds, true)
+        ),
+        useSelfFarmPlacementItem: (accountRef: string, itemId: unknown, options: unknown = {}) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'useSelfFarmPlacementItem', itemId, true, options)
+        ),
+        cleanOwnFarmPlacementItems: (accountRef: string, itemId: unknown = 0) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'cleanOwnFarmPlacementItems', itemId)
         ),
         doFriendOp: (accountRef: string, gid: number, opType: string) => callWorkerApi(resolveAccountRefId(accountRef), 'doFriendOp', gid, opType, true),
         delFriend: (accountRef: string, gid: number) => callWorkerApi(resolveAccountRefId(accountRef), 'delFriend', gid),
@@ -162,6 +227,12 @@ function createDataProvider(options: DataProviderOptions) {
         ),
         getPetInfo: (accountRef: string) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'getPetInfo')
+        ),
+        getPetPurchaseOffers: (accountRef: string) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'getPetPurchaseOffers')
+        ),
+        purchasePet: (accountRef: string, dogId: unknown, goodsId: unknown, expectedPrice: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'purchasePet', dogId, goodsId, expectedPrice)
         ),
         activateDog: (accountRef: string, dogId: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'activateDog', dogId)
@@ -207,14 +278,25 @@ function createDataProvider(options: DataProviderOptions) {
         ),
         lightConstellation: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'lightConstellation'),
         claimSolarTerm: (accountRef: string, termId: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimSolarTerm', termId),
+        answerSolarTerm: (accountRef: string, termId: unknown, optionIndex: unknown, expectedQuestion: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'answerSolarTerm', termId, optionIndex, expectedQuestion)
+        ),
         getCurrentQingMeiActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getCurrentQingMeiActivity'),
+        getWinterWishActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getWinterWishActivity'),
+        drawWinterWish: (accountRef: string, count: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'drawWinterWish', count),
+        exchangeWinterWishGoods: (accountRef: string, goodsId: unknown, count: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'exchangeWinterWishGoods', goodsId, count),
         claimQingMeiDailySeed: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimQingMeiDailySeed'),
+        purchaseQingMeiMallOffer: (accountRef: string, kind: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'purchaseQingMeiMallOffer', kind),
         startQingMeiBrew: (accountRef: string, ingredients: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'startQingMeiBrew', ingredients),
         continueQingMeiBrew: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'continueQingMeiBrew'),
         settleQingMeiBrew: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'settleQingMeiBrew'),
         claimQixiBridgeRewards: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimQixiBridgeRewards'),
         giftQixiSachet: (accountRef: string, friendGid: unknown, messageTextId: unknown = 15) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'giftQixiSachet', friendGid, messageTextId)
+        ),
+        // 口令 / 礼包码兑换（单账号）。多账号批量在 admin 路由层串行调度。
+        redeemGiftCode: (accountRef: string, code: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'redeemGiftCode', code)
         ),
         exchangeWeatherCollectorBottle: (accountRef: string) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'exchangeWeatherCollectorBottle')
@@ -240,6 +322,33 @@ function createDataProvider(options: DataProviderOptions) {
         advanceWeatherResearch: (accountRef: string, nodeId: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'advanceWeatherResearch', nodeId)
         ),
+        getCurrentYishuHuanfuActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getCurrentYishuHuanfuActivity'),
+        queryYishuHuanfuCatalog: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'queryYishuHuanfuCatalog'),
+        queryYishuHuanfuRecords: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'queryYishuHuanfuRecords'),
+        claimYishuHuanfuCommission: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimYishuHuanfuCommission'),
+        claimYishuHuanfuSeeds: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimYishuHuanfuSeeds'),
+        queryYishuHuanfuShop: (accountRef: string, friendGid: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'queryYishuHuanfuShop', friendGid)
+        ),
+        scanYishuHuanfuFriendShops: (accountRef: string, options: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'scanYishuHuanfuFriendShops', options)
+        ),
+        exchangeYishuHuanfuGoods: (accountRef: string, index: unknown, count: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'exchangeYishuHuanfuGoods', index, count)
+        ),
+        sellYishuHuanfuSweetPotato: (accountRef: string, friendGid: unknown, count: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'sellYishuHuanfuSweetPotato', friendGid, count)
+        ),
+        refreshYishuHuanfuQuote: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'refreshYishuHuanfuQuote'),
+        shareYishuHuanfuShop: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'shareYishuHuanfuShop'),
+        forgetYishuHuanfuShareKey: (accountRef: string, gid: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'forgetYishuHuanfuShareKey', gid)
+        ),
+        importYishuHuanfuShareKey: (accountRef: string, gid: unknown, text: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'importYishuHuanfuShareKey', gid, text)
+        ),
+        getMapleMarket: (accountRef: string, input: any) => callWorkerApi(resolveAccountRefId(accountRef), 'getMapleMarket', input),
+        operateMapleMarket: (accountRef: string, action: string, input: any) => callWorkerApi(resolveAccountRefId(accountRef), 'operateMapleMarket', action, input),
         getMugeActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getMugeActivity'),
         operateMugeActivity: (accountRef: string, action: string, input: any) => callWorkerApi(resolveAccountRefId(accountRef), 'operateMugeActivity', action, input),
         getMilkTeaActivity: (accountRef: string, page: string, input: any) => callWorkerApi(resolveAccountRefId(accountRef), 'getMilkTeaActivity', page, input),
@@ -248,28 +357,41 @@ function createDataProvider(options: DataProviderOptions) {
         operateShareRewardActivity: (accountRef: string, activityId: string, action: string, input: any) => callWorkerApi(resolveAccountRefId(accountRef), 'operateShareRewardActivity', activityId, action, input),
         getAutumnActivity: (accountRef: string, key: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getAutumnActivity', key),
         operateAutumnActivity: (accountRef: string, key: string, action: string, input: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'operateAutumnActivity', key, action, input),
-        // 以薯换福活动 RPC：全部通过 worker 的真实账号连接执行。
-        getCurrentYishuHuanfuActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getCurrentYishuHuanfuActivity'),
-        queryYishuHuanfuCatalog: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'queryYishuHuanfuCatalog'),
-        queryYishuHuanfuRecords: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'queryYishuHuanfuRecords'),
-        claimYishuHuanfuCommission: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimYishuHuanfuCommission'),
-        claimYishuHuanfuSeeds: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimYishuHuanfuSeeds'),
-        queryYishuHuanfuShop: (accountRef: string, friendGid: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'queryYishuHuanfuShop', friendGid),
-        scanYishuHuanfuFriendShops: (accountRef: string, options: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'scanYishuHuanfuFriendShops', options),
-        exchangeYishuHuanfuGoods: (accountRef: string, index: unknown, count: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'exchangeYishuHuanfuGoods', index, count),
-        sellYishuHuanfuSweetPotato: (accountRef: string, friendGid: unknown, count: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'sellYishuHuanfuSweetPotato', friendGid, count),
-        refreshYishuHuanfuQuote: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'refreshYishuHuanfuQuote'),
-        shareYishuHuanfuShop: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'shareYishuHuanfuShop'),
-        importYishuHuanfuShareKey: (accountRef: string, gid: unknown, shareKey: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'importYishuHuanfuShareKey', gid, shareKey),
-        forgetYishuHuanfuShareKey: (accountRef: string, gid: unknown) => callWorkerApi(resolveAccountRefId(accountRef), 'forgetYishuHuanfuShareKey', gid),
-        listYishuHuanfuShareKeys: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'listYishuHuanfuShareKeys'),
         // 川蜀纪行 · 宠物旅行
         getTravelActivity: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelActivity'),
+        /** 分区刷新：只发当前 tab 需要的只读请求 */
+        getTravelTrip: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelTrip'),
+        getTravelMemory: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelMemory'),
+        getTravelInvites: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelInvites'),
         getTravelMap: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelMap'),
         getTravelDiaries: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelDiaries'),
         getTravelPass: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelPass'),
         getTravelCardHolders: (accountRef: string, cardId: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'getTravelCardHolders', cardId)
+        ),
+        /** 明信片社交（CardBookService）：收件箱与赠卡/求卡/收赠卡/同意/谢绝/标已读 */
+        getTravelCardInbox: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getTravelCardInbox'),
+        giftTravelCard: (accountRef: string, uid: unknown, cardId: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'giftTravelCard', uid, cardId)
+        ),
+        requestTravelCard: (accountRef: string, uid: unknown, cardId: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'requestTravelCard', uid, cardId)
+        ),
+        claimTravelCardGift: (accountRef: string, message: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelCardGift', message)
+        ),
+        agreeTravelCardRequest: (accountRef: string, message: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'agreeTravelCardRequest', message)
+        ),
+        declineTravelCardRequest: (accountRef: string, message: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'declineTravelCardRequest', message)
+        ),
+        markTravelCardsRead: (accountRef: string, ids: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'markTravelCardsRead', ids)
+        ),
+        /** 四川图鉴进度奖励：target 是档位门槛（5/10/20/30/40） */
+        claimBookProgressReward: (accountRef: string, target: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'claimBookProgressReward', target)
         ),
         claimTravelPass: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelPass'),
         placeTravelItem: (accountRef: string, input: unknown) => (
@@ -280,9 +402,6 @@ function createDataProvider(options: DataProviderOptions) {
         ),
         acceptTravelInvite: (accountRef: string, uid: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'acceptTravelInvite', uid)
-        ),
-        refuseTravelInvite: (accountRef: string, uid: unknown) => (
-            callWorkerApi(resolveAccountRefId(accountRef), 'refuseTravelInvite', uid)
         ),
         claimTravelInitialItem: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelInitialItem'),
         claimTravelLetter: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimTravelLetter'),
@@ -306,6 +425,22 @@ function createDataProvider(options: DataProviderOptions) {
         ),
         purchaseMallProduct: (accountRef: string, goodsId: unknown, count: unknown, slotType: unknown, expectedPrice?: unknown) => (
             callWorkerApi(resolveAccountRefId(accountRef), 'purchaseMallProduct', goodsId, count, slotType, expectedPrice)
+        ),
+        getRareShop: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getRareShop'),
+        /** 场景装扮：已拥有 + 已装备 + 道具店在售装扮 + 活动限时获取 */
+        getDecorState: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getDecorState'),
+        /** 宠物装扮：宠物店在售时装 + 活动限时时装（不含犬只与食物） */
+        getPetDecor: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getPetDecor'),
+        equipSkin: (accountRef: string, skinId: unknown, slotType: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'equipSkin', skinId, slotType)
+        ),
+        /** 通用商店购买（装扮商店用）：写前由 worker 复核价格与限购 */
+        buyShopGoods: (accountRef: string, shopId: unknown, goodsId: unknown, expectedPrice: unknown, count: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'buyShopGoods', shopId, goodsId, expectedPrice, count)
+        ),
+        refreshRareShop: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'refreshRareShop'),
+        purchaseRareShop: (accountRef: string, index: unknown, count: unknown, expected?: unknown) => (
+            callWorkerApi(resolveAccountRefId(accountRef), 'purchaseRareShop', index, count, expected)
         ),
         getMysteryShop: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getMysteryShop'),
         purchaseMysteryOffer: (accountRef: string, npcId: unknown) => (
@@ -356,10 +491,20 @@ function createDataProvider(options: DataProviderOptions) {
             copyIfPresent('preferredSeedId');
             if (!Object.hasOwn(snapshot, 'preferredSeedId')) copyIfPresent('seedId', 'preferredSeedId');
             for (const key of [
+                'prioritize2x2Crops',
+                'prioritizeGrowthTasks',
+                'bagSeedKnownIds',
+                'goldenBugKeepCount',
+                'goldenBugRoundLimit',
                 'automation',
+                'autoCodeRefresh',
                 'intervals',
                 'friendQuietHours',
+                'friendStealQuietHours',
                 'stealDelaySeconds',
+                'stealMatureDelayMinutes',
+                // 不偷名单随保存一起落库；批量同步脚本已把该字段排除（各账号好友名单个性化）。
+                'stealBlacklist',
                 'plantOrderRandom',
                 'plantDelaySeconds',
                 'fertilizerBuyOrganicCount',
@@ -383,6 +528,7 @@ function createDataProvider(options: DataProviderOptions) {
 
             // One apply performs the only persistence for this save request.
             store.applyConfigSnapshot(snapshot, { accountId });
+            if (Object.hasOwn(snapshot, 'autoCodeRefresh')) options.rescheduleAutoCodeRefresh?.(accountId);
             const rev = nextConfigRevision();
             const config = buildConfigSnapshotForAccount(accountId);
             const { ui: _ui, ...savedConfig } = store.getConfigSnapshot(accountId);
@@ -463,6 +609,8 @@ function createDataProvider(options: DataProviderOptions) {
         getAccounts: () => {
             const data = getAccounts();
             data.accounts.forEach((a: any) => {
+                a.wxAutoRefreshAvailable = !!(a.wxid && a.loginBuffer);
+                delete a.loginBuffer; delete a.refreshtoken; delete a.accesstoken;
                 const worker = workers[a.id];
                 a.running = !!worker;
                 if (worker && worker.status && worker.status.status && worker.status.status.name) {
@@ -475,27 +623,72 @@ function createDataProvider(options: DataProviderOptions) {
             return data;
         },
 
-        startAccount: async (accountRef: string) => {
+        refreshAccountCode: (accountRef: string) => options.refreshAccountCode?.(resolveAccountRefId(accountRef), 'manual'),
+
+        startAccount: async (accountRef: string, startOptions: any = {}) => {
             const accountId = resolveAccountRefId(accountRef);
             const acc = findAccountByAnyRef(accountId || accountRef);
             if (!acc) return false;
-            await startWorker(acc);
+            const targetId = accountId || String(acc.id || '');
+            const intent = nextIntent(targetId);
+            // 先完成启动前准备再落盘状态：准备失败时账号不应被误标记为自动启动，
+            // 也不应提前取消已经排好的自动连回。
+            const prepared = await prepareForStart(
+                acc,
+                targetId,
+                (typeof startOptions === 'boolean' ? startOptions : startOptions.freshCode === true),
+                '微信账号启动前自动换 Code 失败，请检查网络或重新扫码一次',
+            );
+            if (!isCurrentIntent(targetId, intent) || workers[targetId]) return true;
+            if (typeof onManualStart === 'function') onManualStart(targetId);
+            // 只有 Worker 真正拉起后才落盘自动启动标记；startWorker 抛错或返回 false 时
+            // 账号保持未启用，避免下次服务重启按错误状态自动恢复。
+            const started = await startWorker(prepared, typeof startOptions === 'boolean' ? startOptions : startOptions.freshCode === true);
+            if (!isCurrentIntent(targetId, intent)) return true;
+            if (started !== false && typeof store.addOrUpdateAccount === 'function') {
+                store.addOrUpdateAccount({ id: targetId, autoStart: true });
+            }
             return true;
         },
 
-        stopAccount: async (accountRef: string) => {
+        stopAccount: (accountRef: string) => {
             const accountId = resolveAccountRefId(accountRef);
             const acc = findAccountByAnyRef(accountId || accountRef);
             if (!acc) return false;
-            if (accountId) await stopWorker(acc);
+            const targetId = accountId || String(acc.id || '');
+            nextIntent(targetId);
+            if (typeof store.addOrUpdateAccount === 'function') {
+                store.addOrUpdateAccount({ id: targetId, autoStart: false });
+            }
+            if (typeof onManualStop === 'function') onManualStop(targetId);
+            if (targetId) {
+                const stopped = stopWorker(targetId);
+                if (stopped && typeof (stopped as any).then === 'function') return Promise.resolve(stopped).then(() => true);
+            }
             return true;
         },
 
-        restartAccount: async (accountRef: string) => {
+        restartAccount: async (accountRef: string, restartOptions: any = {}) => {
             const accountId = resolveAccountRefId(accountRef);
             const acc = findAccountByAnyRef(accountId || accountRef);
             if (!acc) return false;
-            await restartWorker(acc);
+            const targetId = accountId || String(acc.id || '');
+            const intent = nextIntent(targetId);
+            // 与手动启动一致：重启微信账号同样要用长凭据换全新 Code，绝不重放旧 Code。
+            const prepared = await prepareForStart(
+                acc,
+                targetId,
+                (typeof restartOptions === 'boolean' ? restartOptions : restartOptions.freshCode === true),
+                '微信账号重启前自动换 Code 失败，请检查网络或重新扫码一次',
+            );
+            if (!isCurrentIntent(targetId, intent)) return true;
+            if (typeof onManualStart === 'function') onManualStart(targetId);
+            // restartWorker 是同步触发，不会抛出；仅在调用后持久化，与 startAccount 保持一致。
+            const restarted = await restartWorker(prepared, typeof restartOptions === 'boolean' ? restartOptions : restartOptions.freshCode === true);
+            if (!isCurrentIntent(targetId, intent) || restarted === false) return false;
+            if (typeof store.addOrUpdateAccount === 'function') {
+                store.addOrUpdateAccount({ id: targetId, autoStart: true });
+            }
             return true;
         },
 

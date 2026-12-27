@@ -12,6 +12,7 @@ const { types } = require('../utils/proto');
 const { toLong, toNum, toTimeSec, log, logWarn, sleep, getSystemDateKey } = require('../utils/utils');
 const { getSellConditionContext } = require('./activity-windows');
 const { updateStatusGold } = require('./status');
+const operationLedger = require('./operation-ledger');
 
 const SELL_BATCH_SIZE: number = 15;
 const LOCKABLE_ITEM_TYPES: Set<number> = new Set([17, 6, 5]);
@@ -25,6 +26,7 @@ const FERTILIZER_CONTAINER_LIMIT_HOURS: number = 990;
 const NORMAL_CONTAINER_ID: number = 1011;
 const ORGANIC_CONTAINER_ID: number = 1012;
 const CHARITY_SETTLEMENT_GIFT_ID: number = 101604;
+const COMPANION_GIFT_ID: number = 101351;
 const SPECIAL_GIFT_CHECK_COOLDOWN_MS: number = 5 * 60 * 1000;
 const NORMAL_FERTILIZER_ITEM_HOURS: Map<number, number> = new Map([
     [80001, 1], [80002, 4], [80003, 8], [80004, 12],
@@ -35,6 +37,8 @@ const ORGANIC_FERTILIZER_ITEM_HOURS: Map<number, number> = new Map([
 let fertilizerGiftDoneDateKey: string = '';
 let fertilizerGiftLastOpenAt: number = 0;
 let charitySettlementGiftLastOpenAt: number = 0;
+let companionGiftDoneDateKey: string = '';
+let companionGiftLastCheckAt: number = 0;
 let pendingBagRequest: Promise<any> | null = null;
 
 // ============ API ============
@@ -458,6 +462,53 @@ async function openCharitySettlementGiftPacksSilently(): Promise<number> {
     }
 }
 
+async function openCompanionGiftPacksSilently(): Promise<number> {
+    if (companionGiftDoneDateKey === getSystemDateKey()) return 0;
+    // farm 班次约 3~5 秒一次，包里没有礼包时也要限频查背包，避免空转刷 GetBag。
+    const now: number = Date.now();
+    if (now - companionGiftLastCheckAt < SPECIAL_GIFT_CHECK_COOLDOWN_MS) return 0;
+    companionGiftLastCheckAt = now;
+
+    try {
+        const bagReply: any = await getBag();
+        const giftItems: any[] = getBagItems(bagReply).filter((item: any) => (
+            toNum(item?.id) === COMPANION_GIFT_ID
+            && !isItemLocked(item)
+            && toNum(item?.count) > 0
+        ));
+        if (giftItems.length === 0) return 0;
+
+        let opened: number = 0;
+        for (const item of giftItems) {
+            const count: number = Math.max(1, toNum(item?.count));
+            try {
+                await useItem(COMPANION_GIFT_ID, count, [], toNum(item?.uid));
+                opened += count;
+            } catch {
+                // Retry on a later pass if the bag changed or the request failed.
+            }
+        }
+
+        if (opened > 0) {
+            companionGiftDoneDateKey = getSystemDateKey();
+            log('仓库', `自动打开同气连枝礼包 x${opened}`, {
+                module: 'warehouse',
+                event: 'open_companion_gift',
+                result: 'ok',
+                count: opened,
+            });
+        }
+        return opened;
+    } catch (e: any) {
+        logWarn('仓库', `打开同气连枝礼包失败: ${e.message}`, {
+            module: 'warehouse',
+            event: 'open_companion_gift',
+            result: 'error',
+        });
+        return 0;
+    }
+}
+
 function getGoldFromItems(items: any[]): number {
     for (const item of (items || [])) {
         const id: number = toNum(item.id);
@@ -695,6 +746,8 @@ async function sellAllFruits(): Promise<void> {
         const goldBefore: number = totalsBefore.gold;
         let serverGoldTotal: number = 0;
         let knownGold: number = goldBefore;
+        // 只把服务端确认成功的条目记入农作物流水，逐个重试里被跳过的不算
+        const soldItems: any[] = [];
         for (let i = 0; i < toSell.length; i += SELL_BATCH_SIZE) {
             const batch: any[] = toSell.slice(i, i + SELL_BATCH_SIZE);
             try {
@@ -703,6 +756,7 @@ async function sellAllFruits(): Promise<void> {
                 const gained: number = Math.max(0, toNum(inferred.gain));
                 knownGold = inferred.nextKnownGold;
                 if (gained > 0) serverGoldTotal += gained;
+                soldItems.push(...batch);
             } catch (batchErr: any) {
                 // 某个条目可能参数非法，降级为逐个出售，跳过错误条目
                 logWarn('仓库', `批量出售失败，改为逐个重试: ${batchErr.message}`);
@@ -713,6 +767,7 @@ async function sellAllFruits(): Promise<void> {
                         const gained: number = Math.max(0, toNum(inferred.gain));
                         knownGold = inferred.nextKnownGold;
                         if (gained > 0) serverGoldTotal += gained;
+                        soldItems.push(it);
                     } catch (singleErr: any) {
                         const sid: number = toNum(it.id);
                         const sc: number = toNum(it.count);
@@ -769,14 +824,21 @@ async function sellAllFruits(): Promise<void> {
             result: totalGoldEarned > 0 ? 'ok' : 'unknown_gain',
             count: toSell.length,
             gold: totalGoldEarned,
-            // QQ 机器人推送用：取首个出售物品，供图标查表
-            itemId: toSell.length > 0 ? toNum(toSell[0].id) : 0,
-            itemName: toSell.length > 0 ? getFruitName(toNum(toSell[0].id)) : '',
             totalsBefore,
             totalsAfter,
             totalsDeltaGold,
             totalsDeltaExp,
         });
+
+        if (soldItems.length > 0) {
+            // 同一果实可能分多个批次（不同过期时间），按 ID 合并成一行
+            const merged = new Map<number, number>();
+            for (const it of soldItems) merged.set(toNum(it.id), (merged.get(toNum(it.id)) || 0) + toNum(it.count));
+            operationLedger.recordSell({
+                items: Array.from(merged, ([id, count]) => ({ id, name: getFruitName(id), count })),
+                goldEarned: totalGoldEarned,
+            });
+        }
 
         // 发送出售事件，用于统计金币收益
         if (totalGoldEarned > 0) {
@@ -824,6 +886,7 @@ module.exports = {
     batchUseItems,
     openFertilizerGiftPacksSilently,
     openCharitySettlementGiftPacksSilently,
+    openCompanionGiftPacksSilently,
     getFertilizerGiftDailyState: () => ({
         key: 'fertilizer_gift_open',
         doneToday: fertilizerGiftDoneDateKey === getSystemDateKey(),

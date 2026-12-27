@@ -1,198 +1,222 @@
 <script setup lang="ts">
-import { useResizeObserver } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
-import { computed, nextTick, provide, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
-import MobileBottomNav from '@/components/MobileBottomNav.vue'
-import PageHeader from '@/components/PageHeader.vue'
+import { computed, onUnmounted, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import MysteryMerchantBanner from '@/components/shop/MysteryMerchantBanner.vue'
 import Sidebar from '@/components/Sidebar.vue'
-import { SPACE_TRANSITION_STYLE, spaceTransition } from '@/components/space-transition'
-import SpaceTransition from '@/components/SpaceTransition.vue'
+import TopAccountMenu from '@/components/TopAccountMenu.vue'
+import SceneSwitch from '@/components/ui/SceneSwitch.vue'
+import { menuRoutes } from '@/router/menu'
 import { useAppStore } from '@/stores/app'
+import { useSceneStore } from '@/stores/scene'
 
 const appStore = useAppStore()
-const route = useRoute()
-const { sidebarOpen, activityDetailOpen } = storeToRefs(appStore)
-// 页头固定在滚动区之外；活动详情自带标题栏，打开时隐藏通用页头。
-const activityDetail = computed(() => ['activity-center', 'ranch-activity-center'].includes(String(route.name)) && activityDetailOpen.value)
-const showPageHeader = computed(() => !route.meta.fullBleed && !activityDetail.value)
-const scrolled = ref(false)
-const scrollEl = ref<HTMLElement | null>(null)
-const pageTabsTarget = ref<HTMLElement | null>(null)
-provide('page-tabs-target', pageTabsTarget)
+const sceneStore = useSceneStore()
+const router = useRouter()
+const { sidebarOpen } = storeToRefs(appStore)
+const { scene } = storeToRefs(sceneStore)
 
-function measureScrollbar() {
-  const el = scrollEl.value
-  if (!el)
-    return
-  // 页头右边缘与滚动区对齐：经典滚动条占位时让出它的宽度，悬浮滚动条（手机）为 0。
-  el.parentElement?.style.setProperty('--scrollbar-w', `${Math.max(0, el.offsetWidth - el.clientWidth)}px`)
-}
+// 顶栏标题直接来自菜单定义，页面内不再各写一份 h1，避免字号和位置每页都不一样。
+const currentMenuItem = computed(() => {
+  const path = router.currentRoute.value.path.replace(/^\/+/, '')
+  return menuRoutes.find(item => item.path === path)
+})
+const pageTitle = computed(() => currentMenuItem.value?.label || '概览')
+const pageDescription = computed(() => currentMenuItem.value?.description || '')
 
-function onPageScroll(event: Event) {
-  scrolled.value = (event.target as HTMLElement).scrollTop > 2
-}
+// 宠物和分析只有农场有，切到牧场场景后停在原路由会看到与场景对不上的页面，
+// 所以跟着菜单一起回到两个场景都有的个人页。
+const availablePaths = computed(() => new Set(
+  menuRoutes
+    .filter(item => !item.scenes || item.scenes.includes(scene.value))
+    .map(item => item.path ? `/${item.path}` : '/'),
+))
 
-watch(() => route.fullPath, async () => {
-  scrolled.value = false
-  await nextTick()
-  scrollEl.value?.scrollTo({ top: 0 })
-  measureScrollbar()
+watch([() => router.currentRoute.value.path, scene] as const, ([path]) => {
+  if (!availablePaths.value.has(path))
+    router.replace('/personal')
 }, { immediate: true })
-useResizeObserver(scrollEl, measureScrollbar)
+
+onUnmounted(() => {
+  // 清理逻辑
+})
 </script>
 
 <template>
-  <div
-    class="liquid-layout w-screen flex overflow-hidden"
-    :data-space-phase="spaceTransition?.phase"
-    :style="SPACE_TRANSITION_STYLE"
-    :inert="!!spaceTransition"
-  >
+  <div class="app-shell">
+    <!-- Mobile Sidebar Overlay -->
     <div
       v-if="sidebarOpen"
-      class="navigation-overlay fixed inset-0 z-40 lg:hidden"
+      class="fixed inset-0 z-40 bg-gray-950/50 transition-opacity lg:hidden"
       @click="appStore.closeSidebar"
     />
 
     <Sidebar />
 
-    <main class="app-main relative h-full min-h-0 min-w-0 flex flex-1 flex-col overflow-hidden">
-      <div class="app-content min-h-0 flex flex-1 flex-col overflow-hidden" :class="{ 'is-scrolled': scrolled }">
-        <div v-if="showPageHeader" class="page-header-bar">
-          <div class="page-header-content">
-            <PageHeader />
-            <div ref="pageTabsTarget" class="page-tabs-host" />
-          </div>
-        </div>
-        <div
-          ref="scrollEl"
-          class="page-scroll custom-scrollbar flex flex-1 flex-col"
-          :class="[
-            route.meta.fullBleed ? 'overflow-hidden p-0' : 'overflow-y-auto',
-            { 'page-scroll--fill': activityDetail },
-          ]"
-          @scroll.passive="onPageScroll"
+    <div class="app-main">
+      <header class="app-topbar">
+        <button
+          type="button"
+          :aria-label="sidebarOpen ? '关闭导航' : '打开导航'"
+          aria-controls="app-sidebar"
+          :aria-expanded="sidebarOpen"
+          class="app-icon-button lg:hidden"
+          @click="appStore.toggleSidebar"
         >
-          <RouterView v-slot="{ Component, route: currentRoute }">
-            <div :key="currentRoute.path" class="page-view min-h-0 min-w-0 w-full flex flex-1 flex-col">
-              <component :is="Component" />
-            </div>
-          </RouterView>
-        </div>
-      </div>
-    </main>
+          <div class="i-carbon-menu text-xl" />
+        </button>
 
-    <MobileBottomNav v-if="!route.meta.fullBleed" />
-    <SpaceTransition />
+        <!-- 桌面端的品牌在侧栏，移动端抽屉收起时用一个最小化的角标保留身份 -->
+        <img
+          src="/icon.png"
+          alt=""
+          class="h-7 w-7 shrink-0 rounded-md object-cover lg:hidden"
+        >
+
+        <div class="app-topbar-title">
+          <h1 class="t-page-title truncate">
+            {{ pageTitle }}
+          </h1>
+          <p class="app-topbar-sub truncate">
+            {{ pageDescription }}
+          </p>
+        </div>
+
+        <div class="app-topbar-actions">
+          <!-- 桌面端场景切换在侧栏顶部；抽屉收起时看不到侧栏，顶栏留一个紧凑开关 -->
+          <SceneSwitch class="lg:hidden" />
+          <TopAccountMenu />
+        </div>
+      </header>
+
+      <!-- Main Content Area -->
+      <div class="app-scroll custom-scrollbar">
+        <main class="app-content">
+          <MysteryMerchantBanner class="mb-4" />
+          <RouterView v-slot="{ Component, route }">
+            <component :is="Component" :key="route.path" />
+          </RouterView>
+        </main>
+      </div>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.liquid-layout {
-  height: 100dvh;
+.app-shell {
+  display: flex;
+  height: 100%;
+  width: 100%;
+  max-width: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--app-bg);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .page-view {
-    animation: page-arrive 160ms ease-out;
-  }
-}
-@keyframes page-arrive {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
+.app-main {
+  display: flex;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  overflow: hidden;
 }
 
-.navigation-overlay {
-  background: rgba(30, 39, 32, 0.32);
-  -webkit-backdrop-filter: blur(3px);
-  backdrop-filter: blur(3px);
-}
-
-/* 页头和内容共用左右留白，顶栏透出页面原有的渐变背景。 */
-.app-content {
-  --page-pad: clamp(16px, 2.4vw, 34px);
-  --sticky-top: 0px;
-}
-
-.page-header-bar {
+.app-topbar {
   position: relative;
-  z-index: 20;
-  flex-shrink: 0;
-  margin-right: var(--scrollbar-w, 0px);
-  padding: 16px var(--page-pad) 12px;
+  z-index: 30;
+  display: flex;
+  height: calc(var(--topbar-h) + env(safe-area-inset-top, 0px));
+  flex: none;
+  align-items: center;
+  gap: 0.75rem;
+  padding: env(safe-area-inset-top, 0px) max(var(--shell-gutter), env(safe-area-inset-right, 0px)) 0 max(var(--shell-gutter), env(safe-area-inset-left, 0px));
+  border-bottom: 1px solid var(--surface-border);
+  background: color-mix(in srgb, var(--surface-1) 86%, transparent);
+  backdrop-filter: blur(14px);
+}
+
+.app-icon-button {
+  display: inline-flex;
+  height: 2.5rem;
+  width: 2.5rem;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-sm);
+  color: var(--text-2);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.app-icon-button:hover {
+  background: var(--surface-2);
+  color: var(--text-1);
+}
+
+.app-topbar-title {
+  min-width: 0;
+  flex: 1;
+}
+
+.app-topbar-sub {
+  margin-top: 1px;
+  color: var(--text-3);
+  font-size: var(--text-meta);
+}
+
+.app-topbar-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.app-scroll {
+  width: 100%;
+  max-width: 100%;
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  /* overflow-y:auto 会让浏览器把 overflow-x 也算成 auto；内容一旦超宽就能横向拖动。
+     显式关掉横向滚动，避免手机上误触左右滑。内部需要横滑的 tab 栏自己带 overflow-x:auto，不受影响。 */
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.app-content {
+  max-width: var(--content-max);
+  margin: 0 auto;
+  padding: 1.25rem max(var(--shell-gutter), env(safe-area-inset-right, 0px)) calc(1.5rem + env(safe-area-inset-bottom, 0px)) max(var(--shell-gutter), env(safe-area-inset-left, 0px));
+}
+
+.custom-scrollbar::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track {
   background: transparent;
 }
 
-.page-header-content {
-  width: 100%;
-  max-width: 1580px;
-  margin-inline: auto;
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--text-3) 35%, transparent);
+  border: 2px solid transparent;
+  border-radius: var(--r-pill);
+  background-clip: content-box;
 }
 
-.page-header-bar:has(.page-tabs) {
-  padding-bottom: 0;
+.custom-scrollbar:hover::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--text-3) 55%, transparent);
 }
 
-.page-tabs-host:empty {
-  display: none;
-}
-
-.page-scroll {
-  position: relative;
-  z-index: 0;
-  min-height: 0;
-  padding: 0 var(--page-pad) 28px;
-  isolation: isolate;
-}
-
-.page-scroll > :deep(*) {
-  flex: 0 0 auto;
-  width: 100%;
-  max-width: 1580px;
-  margin-block-start: 16px;
-  margin-inline: auto;
-}
-
-/* 活动详情隐藏通用页头；普通详情沿用页面滚动，游戏外壳保留内部滚动。 */
-.page-scroll--fill > :deep(*) {
-  margin-block-start: 0;
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
-.page-scroll--fill :deep(.activity-shell) {
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
-@media (max-width: 1023px) {
-  .app-content {
-    --page-pad: 12px;
+@media (max-width: 640px) {
+  .app-topbar-sub {
+    display: none;
   }
-
-  .page-header-bar {
-    padding-top: 12px;
-  }
-
-  .page-scroll {
-    /* 底部导航是悬浮的，留出它的高度，最后一张卡片和按钮不会被挡住。 */
-    padding: 0 var(--page-pad) calc(104px + env(safe-area-inset-bottom));
-    scroll-padding-bottom: calc(104px + env(safe-area-inset-bottom));
-  }
-
-  .page-scroll:not(.page-scroll--fill) > :deep(*) {
-    margin-block-start: 14px;
-  }
-}
-
-@media (max-width: 480px) {
-  .app-content {
-    --page-pad: 8px;
+  .app-topbar {
+    gap: 0.5rem;
   }
 }
 </style>

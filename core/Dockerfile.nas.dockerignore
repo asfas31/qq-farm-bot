@@ -1,0 +1,16 @@
+.git
+**/node_modules
+data
+**/data
+**/tests
+docs
+tools
+web/src
+web/public
+*.zip
+*.log
+/.env
+/.env.*
+/runtime/
+/releases/
+.turbo/

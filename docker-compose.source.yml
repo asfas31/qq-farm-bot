@@ -1,0 +1,7 @@
+services:
+  qq-farm-bot:
+    build:
+      dockerfile: core/Dockerfile
+  session-host:
+    build:
+      dockerfile: core/Dockerfile

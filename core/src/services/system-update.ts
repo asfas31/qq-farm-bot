@@ -60,9 +60,6 @@ export interface SystemUpdateStatus {
     canCheck: boolean;
     canPull: boolean;
     canApply: boolean;
-    restartSupported: boolean;
-    restartManager: 'systemd' | 'control' | 'none';
-    restartReason: string;
     deployBusy: boolean;
     lastCheckedAt: number | null;
     lastCheckError: string;
@@ -82,7 +79,7 @@ export interface SystemUpdateServiceOptions {
     invocationId?: string;
     controlManaged?: boolean;
     spawnRunner?: typeof spawn;
-    execGit?: (cwd: string, args: string[], opts?: { timeoutMs?: number }) => Promise<string>;
+    execGit?: (cwd: string, args: string[]) => Promise<string>;
     now?: () => number;
 }
 
@@ -90,28 +87,7 @@ function createUpdateError(message: string, statusCode = 400, code = 'SYSTEM_UPD
     return Object.assign(new Error(message), { statusCode, code });
 }
 
-/**
- * 网页内重启依赖进程退出后被自动拉起：systemd 的 Restart=always 或 start.sh 守护。
- * 直接 node 启动时退出就真的停了，必须拒绝，否则点一下按钮就把面板关掉。
- */
-export function resolveRestartSupport(invocationId: string, controlManaged: boolean): {
-    supported: boolean;
-    manager: 'systemd' | 'control' | 'none';
-    reason: string;
-} {
-    if (invocationId) {
-        return { supported: true, manager: 'systemd', reason: 'systemd 会在进程退出后自动拉起服务' };
-    }
-    if (controlManaged) {
-        return { supported: true, manager: 'control', reason: 'start.sh 守护进程会在进程退出后自动拉起服务' };
-    }
-    return { supported: false, manager: 'none', reason: '当前进程没有自动拉起机制，重启后面板不会恢复，需到终端手动重启' };
-}
-
-function defaultExecGit(cwd: string, args: string[], opts: { timeoutMs?: number } = {}): Promise<string> {
-    // 拉取/检查更新走公网，GitHub 在国内线路经常长时间无响应，
-    // 默认 25s 只够本地操作；网络类命令由调用方传更长的超时。
-    const timeoutMs = Number.isFinite(opts.timeoutMs) ? Number(opts.timeoutMs) : 25000;
+function defaultExecGit(cwd: string, args: string[]): Promise<string> {
     return new Promise((resolve, reject) => {
         execFile('git', args, {
             cwd,
@@ -120,7 +96,7 @@ function defaultExecGit(cwd: string, args: string[], opts: { timeoutMs?: number 
                 GIT_TERMINAL_PROMPT: '0',
                 LC_ALL: 'C',
             },
-            timeout: timeoutMs,
+            timeout: 25000,
             maxBuffer: 2 * 1024 * 1024,
             windowsHide: true,
         }, (err: any, stdout: string, stderr: string) => {
@@ -128,32 +104,10 @@ function defaultExecGit(cwd: string, args: string[], opts: { timeoutMs?: number 
                 resolve(String(stdout || ''));
                 return;
             }
-            const timedOut = err.killed === true || err.code === 'ETIMEDOUT' || err.signal === 'SIGTERM';
-            const detail = timedOut
-                ? `git ${args.find(arg => !arg.startsWith('-') && !arg.includes('=')) || args[0] || ''} 超时（${Math.round(timeoutMs / 1000)}s），远程无响应或网络不稳定`
-                : String(stderr || stdout || err.message || 'Git 执行失败').trim();
-            reject(Object.assign(new Error(detail), { code: timedOut ? 'GIT_TIMEOUT' : (err.code || 'GIT_EXEC_FAILED') }));
+            const detail = String(stderr || stdout || err.message || 'Git 执行失败').trim();
+            reject(Object.assign(new Error(detail), { code: err.code || 'GIT_EXEC_FAILED' }));
         });
     });
-}
-
-// GitHub 直连在国内线路经常卡在 TCP 连接阶段，这两个镜像只用于只读的 fetch/pull，
-// 推送始终走 origin，避免把代码推到第三方。
-const GIT_MIRROR_PREFIXES = ['https://ghproxy.net/', 'https://gh-proxy.com/'];
-
-/** 镜像尝试时改写 git 参数：fetch 必须带 refspec，否则 remote-tracking 引用不会更新。 */
-export function buildNetworkGitArgs(args: string[], remote: string | undefined, originUrl: string, mirror: string): string[] {
-    if (!mirror || !remote || !/^https?:\/\//.test(originUrl))
-        return args;
-    // origin 已经是镜像地址时不要再拼一层：那会变成 gh-proxy → ghproxy → github，
-    // 上游会当成不存在的仓库直接 404（实测 "repository ... not found"）。
-    if (GIT_MIRROR_PREFIXES.some(prefix => originUrl.startsWith(prefix)))
-        return args;
-    const mapped = args.map(arg => arg === remote ? `${mirror}${originUrl}` : arg);
-    if (args.includes('fetch')) {
-        mapped.push(`+refs/heads/*:refs/remotes/${remote}/*`);
-    }
-    return mapped;
 }
 
 function resolveSourceRepoRoot(appRoot: string, explicitRoot?: string | null): string | null {
@@ -186,48 +140,6 @@ function createSystemUpdateService(options: SystemUpdateServiceOptions = {}) {
     let lastPulledAt: number | null = null;
     let operationLock: Promise<any> = Promise.resolve();
 
-    /**
-     * 公网 git 操作统一入口：慢速阈值让卡死的连接主动断开，
-     * 多次重试抵消 GitHub 线路抖动；每次尝试的耗时按指数退避。
-     */
-    const execGitNetwork = async (
-        cwd: string,
-        args: string[],
-        opts: { attempts?: number; timeoutMs?: number; remote?: string } = {},
-    ): Promise<string> => {
-        const attempts = Math.max(1, opts.attempts ?? 3);
-        const timeoutMs = Math.max(5000, opts.timeoutMs ?? 60000);
-        let originUrl = '';
-        if (opts.remote) {
-            try {
-                originUrl = String(await execGit(cwd, ['remote', 'get-url', opts.remote], { timeoutMs: 5000 })).trim();
-            } catch {
-                // 拿不到远端地址时只走直连，不猜测镜像地址
-            }
-        }
-        const mirrorUsable = /^https?:\/\//.test(originUrl);
-        let lastError: any = null;
-        for (let attempt = 0; attempt < attempts; attempt++) {
-            const mirror = attempt === 0 || !mirrorUsable
-                ? ''
-                : GIT_MIRROR_PREFIXES[(attempt - 1) % GIT_MIRROR_PREFIXES.length];
-            const attemptArgs = buildNetworkGitArgs(args, opts.remote, originUrl, mirror);
-            try {
-                return await execGit(cwd, [
-                    '-c', 'http.lowSpeedLimit=1000',
-                    '-c', 'http.lowSpeedTime=20',
-                    ...attemptArgs,
-                ], { timeoutMs });
-            } catch (err: any) {
-                lastError = err;
-                if (attempt < attempts - 1) {
-                    await new Promise(resolve => setTimeout(resolve, 1500 * (attempt + 1)));
-                }
-            }
-        }
-        throw lastError;
-    };
-
     const withOpMutex = async <T>(fn: () => Promise<T>): Promise<T> => {
         const previous = operationLock;
         let release!: () => void;
@@ -241,11 +153,6 @@ function createSystemUpdateService(options: SystemUpdateServiceOptions = {}) {
             release();
         }
     };
-
-    const getRestartSupport = () => resolveRestartSupport(
-        options.invocationId ?? process.env.INVOCATION_ID ?? '',
-        options.controlManaged ?? (process.env.FARM_CONTROL_MANAGED === '1'),
-    );
 
     const getPaths = () => {
         const paths = getRuntimePaths();
@@ -497,7 +404,6 @@ function createSystemUpdateService(options: SystemUpdateServiceOptions = {}) {
 
     const getStatus = async (refresh = false): Promise<SystemUpdateStatus> => {
         const envInfo = await detectEnv();
-        const restart = getRestartSupport();
         const job = readJobState(envInfo.paths.runtimeDir);
         const deployBusy = job?.status === 'running' || isDeployLockAlive(envInfo.paths.runtimeDir);
         const releasesDir = getReleasesDirForEnv(envInfo);
@@ -540,9 +446,6 @@ function createSystemUpdateService(options: SystemUpdateServiceOptions = {}) {
                 canCheck: false,
                 canPull: false,
                 canApply: false,
-                restartSupported: restart.supported,
-                restartManager: restart.manager,
-                restartReason: restart.reason,
                 deployBusy,
                 lastCheckedAt,
                 lastCheckError,
@@ -627,9 +530,6 @@ function createSystemUpdateService(options: SystemUpdateServiceOptions = {}) {
             canCheck,
             canPull,
             canApply,
-            restartSupported: restart.supported,
-            restartManager: restart.manager,
-            restartReason: restart.reason,
             deployBusy,
             lastCheckedAt,
             lastCheckError,
@@ -651,13 +551,13 @@ function createSystemUpdateService(options: SystemUpdateServiceOptions = {}) {
             throw createUpdateError('当前分支未关联远程跟踪分支，或处于游离 HEAD 状态', 400, 'NO_UPSTREAM');
         }
         try {
-            await execGitNetwork(envInfo.repoRoot, ['fetch', '--prune', repo.remote], { attempts: 3, timeoutMs: 25000, remote: repo.remote });
+            await execGit(envInfo.repoRoot, ['fetch', '--prune', repo.remote]);
             lastCheckedAt = now();
             lastCheckError = '';
         } catch (err: any) {
             lastCheckedAt = now();
             lastCheckError = err?.message || '检查远程更新失败';
-            throw createUpdateError(`检查远程更新失败（直连与镜像均已尝试）：${lastCheckError}`, 400, 'GIT_FETCH_FAILED');
+            throw createUpdateError(`检查远程更新失败：${lastCheckError}`, 400, 'GIT_FETCH_FAILED');
         }
         return getStatus(true);
     };
@@ -689,9 +589,7 @@ function createSystemUpdateService(options: SystemUpdateServiceOptions = {}) {
 
         const fromCommit = repo.shortCommit;
         try {
-            await execGitNetwork(envInfo.repoRoot, ['pull', '--ff-only', repo.remote, repo.remoteBranch], { attempts: 3, timeoutMs: 30000, remote: repo.remote });
-            // 镜像 pull 用 URL 作仓库参数，不会刷新跟踪分支；FETCH_HEAD 此时就是远端 tip。
-            await execGit(envInfo.repoRoot, ['update-ref', `refs/remotes/${repo.remote}/${repo.remoteBranch}`, 'FETCH_HEAD']).catch(() => {});
+            await execGit(envInfo.repoRoot, ['pull', '--ff-only', repo.remote, repo.remoteBranch]);
             lastPulledAt = now();
         } catch (err: any) {
             throw createUpdateError(`拉取代码失败：${err?.message || 'git pull 执行失败'}`, 400, 'GIT_PULL_FAILED');
@@ -908,33 +806,6 @@ function createSystemUpdateService(options: SystemUpdateServiceOptions = {}) {
         return { keepBackups: enabled };
     });
 
-    /**
-     * 网页重启只做前置校验：真正的退出由路由在响应发完后发 SIGTERM，
-     * client.js 会优雅停掉 HTTP 服务与 worker，再由 systemd / start.sh 拉起。
-     */
-    const restartService = async () => {
-        const restart = getRestartSupport();
-        const status = await getStatus();
-        if (status.mode === 'docker') {
-            throw createUpdateError('Docker 容器请用 docker compose restart qq-farm-bot 重启', 400, 'RESTART_UNSUPPORTED');
-        }
-        if (status.mode === 'binary') {
-            throw createUpdateError('独立可执行文件请在终端重启进程', 400, 'RESTART_UNSUPPORTED');
-        }
-        if (!restart.supported) {
-            throw createUpdateError(restart.reason, 400, 'RESTART_UNSUPPORTED');
-        }
-        if (status.deployBusy || status.job?.status === 'running') {
-            throw createUpdateError('更新任务正在运行，请等任务结束后再重启', 409, 'DEPLOY_BUSY');
-        }
-        return {
-            restarting: true,
-            manager: restart.manager,
-            reason: restart.reason,
-            delayMs: 800,
-        };
-    };
-
     return {
         getStatus,
         checkForUpdates,
@@ -943,7 +814,6 @@ function createSystemUpdateService(options: SystemUpdateServiceOptions = {}) {
         rollbackRelease,
         deleteReleases,
         setBackupEnabled,
-        restartService,
     };
 }
 
@@ -951,8 +821,6 @@ const defaultSystemUpdateService = createSystemUpdateService();
 
 module.exports = {
     createSystemUpdateService,
-    resolveRestartSupport,
-    buildNetworkGitArgs,
     getSystemUpdateStatus: () => defaultSystemUpdateService.getStatus(),
     checkSystemUpdates: () => defaultSystemUpdateService.checkForUpdates(),
     pullSystemUpdates: () => defaultSystemUpdateService.pullUpdates(),
@@ -960,5 +828,4 @@ module.exports = {
     rollbackSystemRelease: (releaseId: unknown) => defaultSystemUpdateService.rollbackRelease(releaseId),
     deleteSystemReleases: (payload?: { releaseIds?: unknown; cleanOrphans?: unknown }) => defaultSystemUpdateService.deleteReleases(payload),
     setSystemBackupEnabled: (enabled: unknown) => defaultSystemUpdateService.setBackupEnabled(enabled),
-    restartSystemService: () => defaultSystemUpdateService.restartService(),
 };

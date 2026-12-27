@@ -1,6 +1,6 @@
 export {};
 
-type ActivityDetailTarget = 'travel' | 'constellation' | 'shop' | 'solar' | 'qixi' | 'qingmei' | 'charity' | 'weather' | 'pet' | 'wish' | 'happy' | 'milk' | 'muge' | 'yishuhuanfu' | 'chuanshu';
+type ActivityDetailTarget = 'travel' | 'constellation' | 'shop' | 'solar' | 'qixi' | 'qingmei' | 'charity' | 'weather' | 'pet' | 'wish' | 'happy' | 'milk' | 'muge' | 'yishuhuanfu' | 'chuanshu' | 'winterwish';
 
 interface ActivityGameplayContext {
     season?: any;
@@ -28,10 +28,8 @@ interface ActivityGameplayBinding {
 }
 
 const GAMEPLAY_ADAPTERS: readonly ActivityGameplayAdapter[] = [
-    {
-        gameplayKey: 'yishuhuanfu', detailTarget: 'yishuhuanfu', priority: 90,
-        activityIds: context => ['2026111707', '2026111708', '2026111709', context.yishuHuanfu?.groupId, context.yishuHuanfu?.activityId],
-    },
+    { gameplayKey: 'yishuhuanfu', detailTarget: 'yishuhuanfu', priority: 90,
+        activityIds: context => ['2026111707', '2026111708', '2026111709', context.yishuHuanfu?.groupId, context.yishuHuanfu?.activityId] },
     { gameplayKey: 'muge', detailTarget: 'muge', priority: 1, activityIds: () => ['2026111700', '2026111702', '2026111703', '2026111704', '2026111705'] },
     { gameplayKey: 'wish', detailTarget: 'wish', priority: 1, activityIds: () => ['2026092400', '2026092401'] },
     { gameplayKey: 'happy', detailTarget: 'happy', priority: 2, activityIds: () => ['2026092500', '2026092501', '2026110104'] },
@@ -96,6 +94,9 @@ const GAMEPLAY_ADAPTERS: readonly ActivityGameplayAdapter[] = [
             '2026081200',
             '2026081201',
             '2026081202',
+            '2026121700',
+            '2026121701',
+            '2026121702',
             context.qingMei?.dailyActivityId,
             context.qingMei?.activityId,
         ],
@@ -135,6 +136,12 @@ const GAMEPLAY_ADAPTERS: readonly ActivityGameplayAdapter[] = [
     {
         gameplayKey: 'chuanshu', detailTarget: 'chuanshu', priority: 95,
         activityIds: () => ['2026122500', '2026122501'],
+    },
+    {
+        gameplayKey: 'winterwish',
+        detailTarget: 'winterwish',
+        priority: 96,
+        activityIds: () => ['2026122200', '2026122201', '2026122202', '2026122204', '2026122205'],
     },
 ];
 

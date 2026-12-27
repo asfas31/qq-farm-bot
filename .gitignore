@@ -3,9 +3,6 @@ node_modules/
 bun.lock
 
 # Build output
-core/dist/
-web/dist/
-core/client.js
 
 # Runtime data (contains user credentials and logs)
 core/data/
@@ -34,7 +31,9 @@ Update.log
 *.tsbuildinfo
 
 # IDE
+.codebuddy/
 .idea/
+.openidea/
 .vscode/
 
 # OS
@@ -48,8 +47,6 @@ Thumbs.db
 !core/tests/*.test.js
 !web/tests/
 !web/tests/*.test.mjs
-!miniapp-auth/test/
-!miniapp-auth/test/*.test.js
 coverage/
 .nyc_output/
 
@@ -60,13 +57,25 @@ cleanup.bat
 protocol-captures/
 /docs/performance-analysis/
 
+# Local deployment settings and credentials
+.env
+.env.*
+!.env.example
+!.env.nas.example
+data/
+**/accounts.json
+**/admin.json
+github-auth/
+*.pem
+*.key
+
+# Build from source in Docker; generated output is not versioned.
+core/dist/
+web/dist/
+core/client.js
 /runtime/
 /releases/
 /packages/*/dist/
 .turbo/
-
-# qq-capture 本地运行产物（证书、真实配置与编译出的二进制）
-qq-capture/certs/
-qq-capture/config.yaml
-qq-capture/qq-capture
-qq-capture/qq-capture-linux-*
+/dist/
+/.local-appdata/

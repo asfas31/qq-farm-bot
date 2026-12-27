@@ -8,18 +8,27 @@ const { animalDto, ranchCareer } = require('./state');
 const reservations = require('./operation-state');
 const { recordOperation } = require('../stats');
 const { getAmbientSendContext, runWithSendContext } = require('./context');
-const { getServerTimeSec, logWarn } = require('../../utils/utils');
-const { postToMaster } = require('../friend/gid-manager');
+const { getServerTimeSec, logWarn, randomDelay } = require('../../utils/utils');
 
-// 每个账号 Worker 仅记住服务端确认已经用完的次数，按游戏日（北京时间）失效。
+/** 好友互动请求节流：避免短时间连续 RPC 挤占同一条网关心跳/业务通道。 */
+const RANCH_MOSQUITO_DELAY_MIN_MS = 350;
+const RANCH_MOSQUITO_DELAY_MAX_MS = 650;
+const RANCH_STROKE_DELAY_MIN_MS = 150;
+const RANCH_STROKE_DELAY_MAX_MS = 300;
+/** 单个 5 秒巡查切片内最多成功投放的蚊子数量，达到后让路，下个切片从断点续跑。 */
+const RANCH_MOSQUITO_MAX_PER_SLICE = 4;
+
+// 每个账号 Worker 只记住「服务端确认已经用完」的次数，按游戏日（北京时间）自然失效。
+// 这样当天不必反复查询 opTimes，也不会因为本地缓存把次数永久判死。
 const exhaustedUntil = new Map<string, number>();
 const DAY_SECONDS = 86_400;
 const SHANGHAI_OFFSET_SECONDS = 8 * 3600;
 
-function nextQuotaReset(serverSeconds = getServerTimeSec()): number {
+function nextQuotaReset(serverSeconds: number = getServerTimeSec()): number {
     return serverSeconds + DAY_SECONDS - (serverSeconds + SHANGHAI_OFFSET_SECONDS) % DAY_SECONDS;
 }
 
+/** 返回该动作下次可用的本地毫秒时间戳；0 表示现在就能用。 */
 function getInteractionQuotaResetAt(action: string): number {
     const reset = exhaustedUntil.get(action);
     if (reset === undefined) return 0;
@@ -28,6 +37,7 @@ function getInteractionQuotaResetAt(action: string): number {
 }
 
 function rememberQuota(action: string, count: number, reset: number): void {
+    // 只认当前这一天的重置点，跨天后旧记录自然作废。
     if (reset !== nextQuotaReset()) return;
     if (count === 0) exhaustedUntil.set(action, reset);
     else exhaustedUntil.delete(action);
@@ -58,24 +68,20 @@ async function withFriendVisit(hostGid: unknown, run: (entry: any, host: string)
             throw error;
         } finally {
             if (!entryRejected && network.getWs() === socket) {
-                // 离场请求超时通常只是队列拥挤，重试后再判定场景未知，减少误踢下线。
-                let left = false;
-                let lastError: any = null;
-                for (let attempt = 0; attempt < 3; attempt += 1) {
-                    if (network.getWs() !== socket) break;
-                    try {
-                        await runWithSendContext({ check: () => null, onSent: () => {} }, () => rpc('leaveFriend', { host_gid: host }, false, 30000));
-                        left = true;
-                        break;
-                    } catch (error: any) {
-                        lastError = error;
-                        if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 600 * (attempt + 1)));
-                    }
-                }
-                if (!left && lastError && network.getWs() === socket) {
-                    logWarn('牧场', `离开好友牧场失败：${lastError.message}`, { module: 'ranch', event: 'ranch_friend_leave' });
-                    network.invalidateGameScene('好友牧场离场未确认，需要重新登录');
-                    if (result) Object.assign(result, { sceneRestored: false, refreshRequired: true, notice: '好友牧场离场未确认，账号需重新登录；请核对操作结果' });
+                try {
+                    await runWithSendContext({ check: () => null, onSent: () => {} }, () => rpc('leaveFriend', { host_gid: host }));
+                } catch (error: any) {
+                    /**
+                     * 农场与牧场共用同一条 WebSocket，好友牧场离场失败同样不能强制断线重登：
+                     * 离场请求在网关拥塞时最先超时，断线重连又会立刻堆回后台请求，形成掉线死循环。
+                     * 只标记需要刷新核对，把连接留给其它模块继续用。
+                     */
+                    logWarn('牧场', `离开好友牧场失败：${error.message}`, { module: 'ranch', event: 'ranch_friend_leave' });
+                    if (result) Object.assign(result, {
+                        sceneRestored: false,
+                        refreshRequired: true,
+                        notice: '好友牧场离场未确认，请刷新页面核对操作结果',
+                    });
                 }
             }
         }
@@ -95,6 +101,7 @@ async function getFriend(hostGid: unknown): Promise<any> {
         const times = await getInteractionTimes();
         const machine = entry.homestead_cells.facilities.find((facility: any) => facility.module_type === 8 && facility.state === 1 && facility.feed_machine);
         return { gid: host, name: entry.basic.name, level: Number(entry.basic.big_farm_level),
+            // 好友的牧场生涯统计随详情一起取；取不到就是 null，前端按「未开放」处理。
             career: await ranchCareer(Number(host)),
             feedMachine: machine ? { id: quantity(machine.instance_id), count: machine.feed_machine.feed_count, capacity: machine.capacity } : null,
             canSteal: eligible.length > 0, stealableShelves: eligible.length,
@@ -119,6 +126,7 @@ async function getInteractionTimes(): Promise<any> {
         if (!op) throw error('RANCH_RESPONSE_MISMATCH', '牧场互动剩余次数未返回');
         const count = Number(quantity(op.remaining_times));
         if (!Number.isSafeInteger(count) || count < 0) throw error('RANCH_RESPONSE_MISMATCH', '牧场互动剩余次数无效');
+        // 服务端明确「剩余为 0」或「已用满上限」时记住，下一次巡查就不再为空跑一次。
         const limit = Number(quantity(op.times_limit));
         if (action && (count > 0 || limit > 0 && Number(quantity(op.used_times)) >= limit)) rememberQuota(action, count, reset);
         return count;
@@ -248,10 +256,12 @@ async function commitInteraction(plan: any, ranch?: any): Promise<any> {
             rewards = reply.rewards;
         }
         if (rewards.some((item: any) => BigInt(quantity(item.count)) <= 0n)) invalid();
+        // 服务端回包确认后才记账，未确认的请求不写配额，避免误判为「今天用完」。
         if (remaining !== undefined) rememberQuota(plan.action, remaining, reset);
-        // 放蚊子回包包含栏舍当前的全部污物，用它规划下一只。
+        // 放蚊子的回包已经带回栏舍全部污物，直接回填就能规划下一只，不必再拉一次牧场。
         if (plan.action === 'putMosquito' && ranch) ranch.hazards = reply.hazards;
         const items = sumItems(rewards);
+        // 只有真的清掉东西才计入牧场帮忙次数，避免空跑把统计刷高。
         if ((production || plan.action === 'cleanFriend') && completed > 0) recordOperation('helpFarming', completed, 'ranch');
         const completedNotice = production ? `好友的 ${completed} 只动物已开始生产` : `${plan.label}完成`;
         return { action: plan.action, status: completed ? 'confirmed' : 'skipped', snapshot: null, costs: [], rewards: items, completed,
@@ -262,6 +272,7 @@ async function commitInteraction(plan: any, ranch?: any): Promise<any> {
 
 async function interact(action: string, input: any): Promise<any> {
     return withInteractionPlan(action, input, plan => {
+        // 帮忙生产走直发（无报价环节），其余互动仍须核对报价签名。
         const direct = action === 'produceFriend' && input.direct === true && input.expected === undefined;
         if (plan.count && !direct && input.expected?.signature !== plan.signature) throw error('RANCH_OFFER_CHANGED', '好友牧场状态已变化，请重新确认');
         return commitInteraction(plan);
@@ -312,9 +323,11 @@ async function commitSteal(host: string, ranches: any[], plan: any): Promise<any
     });
 }
 
+// 各动作复用手动入口的检查；农场到期时，完成当前操作并离场，下次刷新后续跑。
 type FriendInteraction = { action: 'stroke'; ranchId: string; animalId: number }
     | { action: 'putMosquito'; ranchId: string; remaining: number };
 
+/** 一次好友拜访的续跑进度：让路后带着它回来，从断点继续而不是从头重复。 */
 export interface FriendPatrolProgress {
     stealChecked?: boolean;
     produceChecked?: boolean;
@@ -329,9 +342,17 @@ async function automateFriend(
     shouldYield: (acted: boolean) => boolean = () => false,
     onOutcome?: (outcome: any, nickname: string) => void,
     progress: FriendPatrolProgress = {},
+    pacing: { delay?: (action: string) => Promise<void>; maxMosquitoPerSlice?: number } = {},
 ): Promise<any> {
+    const delayAction = pacing.delay || ((action: string) => action === 'putMosquito'
+        ? randomDelay(RANCH_MOSQUITO_DELAY_MIN_MS, RANCH_MOSQUITO_DELAY_MAX_MS)
+        : action === 'stroke'
+            ? randomDelay(RANCH_STROKE_DELAY_MIN_MS, RANCH_STROKE_DELAY_MAX_MS)
+            : Promise.resolve());
+    const maxMosquitoPerSlice = Math.max(1, Math.floor(Number(pacing.maxMosquitoPerSlice) || RANCH_MOSQUITO_MAX_PER_SLICE));
     return visit(hostGid, async (entry, ranches, host) => {
         const results: any[] = [];
+        // 昵称取牧场回包里的 basic.name；GID 只是查询线索，显示以回包为准。
         const nickname = entry.basic.name.trim();
         const times: Record<string, number> = {};
         let acted = false;
@@ -349,27 +370,20 @@ async function automateFriend(
                     onSent: (service: string, method: string) => parent?.onSent(service, method),
                 }, run);
                 acted = true;
-            } catch (error: any) {
+            } catch (e: any) {
                 // 已有待核对记录或服务端明确拒绝时，只跳过本项；未能确认的新请求仍由账本保护。
-                const rejected = error.name === 'GatewayError';
-                if (error.code !== 'PENDING_CONFIRMATION' && !rejected) throw error;
+                const rejected = e.name === 'GatewayError';
+                if (e.code !== 'PENDING_CONFIRMATION' && !rejected) throw e;
                 if (rejected) acted = true;
-                // 好友关系已失效（抚摸/放蚊子返回 1045216 等）：加入黑名单，后续巡查不再拜访。
-                const text = `${error.errorMessage || ''} ${error.message || ''}`;
-                const nonFriend = rejected && (Number(error.code) === 1045216
-                    || /不是(?:你的)?好友|非好友|好友关系|你们还不是好友|\bnot (?:a |your )?friend\b/i.test(text))
-                    && ['stroke', 'putMosquito', 'cleanFriend', 'steal'].includes(action);
-                if (nonFriend) {
-                    postToMaster({ type: 'ranch_friend_blacklist_add', gid: host, friendName: nickname });
-                }
-                onOutcome?.({ action, status: 'skipped', notice: `${label}暂未执行：${error.message}` }, nickname);
+                onOutcome?.({ action, status: 'skipped', notice: `${label}暂未执行：${e.message}` }, nickname);
                 return null;
             }
             if (outcome.status === 'confirmed') results.push(outcome);
+            // 偷取没有 confirmed 状态，也要把结果交给上层记日志。
             if (outcome.status === 'confirmed' || action === 'steal') onOutcome?.(outcome, nickname);
             return outcome;
         }
-        // 先处理货架，再用本次拜访读到的栏舍安排帮忙和限次互动。
+        // 可偷产物可能被好友收走，先处理当前货架，再用本次拜访读到的栏舍安排帮忙生产和清理。
         if (!progress.stealChecked) {
             if (enabled('steal')) {
                 const plan = quote(host, ranches);
@@ -391,6 +405,7 @@ async function automateFriend(
             progress[checked] = true;
         }
         if (!enabled('stroke') && !enabled('putMosquito')) return { results, times };
+        // 目标清单只在第一次进牧场时生成一次，让路后原样复用，避免重复抚摸同一只。
         if (!progress.pending) {
             if (ranchesChanged) {
                 if (pause()) return { results, times, yielded: true };
@@ -410,13 +425,19 @@ async function automateFriend(
             progress.pending = pending;
         }
         const pending = progress.pending;
+        // 只在确实要用次数时才查，偷取/清理不需要。
         if (pending.some(step => enabled(step.action))) {
             if (pause()) return { results, times, yielded: true };
             Object.assign(times, await getInteractionTimes());
         }
+        let mosquitoPlaced = 0;
         while (pending.length) {
             const step = pending[0];
+            if (step.action === 'putMosquito' && mosquitoPlaced >= maxMosquitoPerSlice) {
+                return { results, times, yielded: true };
+            }
             const ranch = ranches.find(row => quantity(row.ranch_inst_id) === step.ranchId);
+            // 每步都重新核对：好友可能已经收走产物、栏舍可能已满蚊子。
             const eligible = ranch && (step.action === 'stroke'
                 ? ranch.animals.some((animal: any) => animal.animal_inst_id === step.animalId && canStroke(animal))
                 : mosquitoState(ranch).mosquitoRoom > 0);
@@ -425,8 +446,12 @@ async function automateFriend(
                 const plan = interactionPlan(step.action, step, ranches, host, times);
                 const outcome = await act(plan, () => commitInteraction(plan, ranch));
                 if (outcome) times[step.action] = outcome.remainingTimes;
-                if (outcome && step.action === 'putMosquito' && --step.remaining > 0 && times.putMosquito > 0) {
-                    continue;
+                const paced = outcome && outcome.status === 'confirmed' && (step.action === 'putMosquito' || step.action === 'stroke');
+                if (paced) await delayAction(step.action);
+                // 回包已回填该栏舍的 hazards，直接继续放下一只，不用再拉整个牧场。
+                if (outcome && step.action === 'putMosquito') {
+                    if (outcome.status === 'confirmed') mosquitoPlaced++;
+                    if (--step.remaining > 0 && times.putMosquito > 0) continue;
                 }
             }
             pending.shift();
@@ -435,4 +460,9 @@ async function automateFriend(
     });
 }
 
-module.exports = { getFriend, withFriendVisit, prepareSteal, steal, getInteractionTimes, getInteractionQuotaResetAt, prepareInteraction, interact, automateFriend };
+module.exports = {
+    RANCH_MOSQUITO_DELAY_MIN_MS, RANCH_MOSQUITO_DELAY_MAX_MS,
+    RANCH_STROKE_DELAY_MIN_MS, RANCH_STROKE_DELAY_MAX_MS,
+    RANCH_MOSQUITO_MAX_PER_SLICE,
+    getFriend, withFriendVisit, prepareSteal, steal, getInteractionTimes, getInteractionQuotaResetAt, prepareInteraction, interact, automateFriend,
+};

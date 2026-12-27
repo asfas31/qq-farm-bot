@@ -1,437 +1,228 @@
-import type { CareerHarvestSteal } from '@/components/CareerHarvestSteal.vue'
-import type {
-  FriendInteractionBatchDto,
-  FriendInteractionEffectDto,
-  FriendInteractionItemDto,
-} from '@/stores/friend'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import api, { getApiErrorMessage, normalizeApiErrorMessage } from '@/api'
-
-export type FertilizerType = 'normal' | 'organic'
+import api from '@/api'
+import { useAccountStore } from '@/stores/account'
 
 export interface Land {
   id: number
   plantName?: string
   phaseName?: string
+  phase?: number
+  imagePhase?: number
   seedImage?: string
+  plantImage?: string
   status: string
   matureInSec: number
+  phaseStartTime?: number
+  phaseEndTime?: number
   needWater?: boolean
   needWeed?: boolean
   needBug?: boolean
-  leftInorcFertTimes?: number | null
+  /** 列表视图用到的展示字段，均由 /api/lands 下发。 */
+  currentSeason?: number
+  totalSeason?: number
+  plantSize?: number
+  /** 2x2 作物在协议里占 4 个地块条目，从地块会带 occupiedByMaster=true。 */
+  occupiedByMaster?: boolean
+  masterLandId?: number
   [key: string]: any
 }
-
-export interface FertilizeLandResult {
-  landId: number
-  fertilizerType: FertilizerType
-  fertilizerRemainingSec: number
-  updatedLand?: Land | null
-}
-
-export interface FertilizeAllResult {
-  fertilizerType: FertilizerType
-  requestedCount: number
-  successCount: number
-  skippedCount: number
-  fertilizerConsumedSec: number | null
-  fertilizerRemainingSec: number | null
-  updatedLands: Land[]
-}
-
-function userFacingFertilizeError(raw: unknown, fallback = '施肥失败') {
-  return getApiErrorMessage(raw, fallback)
-}
-
-// UseReply.land 是刚成功操作后的权威快照，短期内不允许被随后的 AllLands 旧快照覆盖。
-const FARM_LAND_OVERLAY_TTL_MS = 60 * 1000
 
 export const useFarmStore = defineStore('farm', () => {
   const lands = ref<Land[]>([])
   const seeds = ref<any[]>([])
   const summary = ref<any>({})
+  const weather = ref<any>(null)
+  /** 农场里已放置的农场级互动道具（烟花 / 小兔子 / 大葱 / 青蛙），由 /api/lands 下发。 */
   const socialEvents = ref<any[]>([])
-  const career = ref<CareerHarvestSteal | null>(null)
   const loading = ref(false)
-  const loaded = ref(false)
-  const error = ref('')
-  const interactionItems = ref<FriendInteractionItemDto[]>([])
-  const interactionItemsLoading = ref(false)
-  const interactionItemsError = ref('')
-  const interactionUsePending = ref(false)
-  const interactionUseError = ref('')
-  const interactionItemsAccountId = ref('')
-  const interactionUsedLandIds = ref<Record<string, string[]>>({})
-  const fertilizePending = ref(false)
-  const fertilizeError = ref('')
-  let landRequestSequence = 0
-  let fertilizeRequestSequence = 0
-  let interactionItemsRequestSequence = 0
-  let landOverlay: { lands: any[], effects: FriendInteractionEffectDto[], updatedAt: number } | null = null
+  const dogSkillGiftPendingCount = ref(0)
+  const dogSkillGiftLoading = ref(false)
+  const dogSkillGiftError = ref('')
+  const pendingLandsFetches = new Map<string, Promise<void>>()
+  const pendingDogSkillFetches = new Map<string, Promise<void>>()
 
-  function normalizeLandId(value: unknown) {
-    const text = String(value ?? '').trim()
-    return /^\d+$/.test(text) && text !== '0' ? text : ''
+  function clearFarmData() {
+    lands.value = []
+    seeds.value = []
+    summary.value = {}
+    weather.value = null
+    socialEvents.value = []
+    dogSkillGiftPendingCount.value = 0
+    dogSkillGiftError.value = ''
   }
 
-  function mergeLandUpdateList(landsInput: any[], updatesInput: any[]) {
-    const current = Array.isArray(landsInput) ? landsInput : []
-    const updates = Array.isArray(updatesInput) ? updatesInput.filter(Boolean) : []
-    if (updates.length === 0)
-      return current
-
-    const byId = new Map(current.map(land => [normalizeLandId(land?.id), land]))
-    for (const update of updates) {
-      const updateId = normalizeLandId(update?.id)
-      if (!updateId)
-        continue
-      const existing = byId.get(updateId)
-      if (!existing)
-        continue
-      byId.set(updateId, { ...existing, ...update, id: existing.id })
-    }
-    return current.map(land => byId.get(normalizeLandId(land?.id)) || land)
-  }
-
-  function applyLandOverlay(landsInput: any[]) {
-    if (landOverlay && Date.now() - landOverlay.updatedAt > FARM_LAND_OVERLAY_TTL_MS)
-      landOverlay = null
-    if (!landOverlay)
-      return Array.isArray(landsInput) ? landsInput : []
-
-    let merged = mergeLandUpdateList(landsInput, landOverlay.lands)
-    const effects = landOverlay.effects
-    if (effects.length === 0)
-      return merged
-
-    merged = merged.map((land: any) => {
-      const landId = normalizeLandId(land?.id)
-      const occupiedIds = new Set([
-        landId,
-        ...(Array.isArray(land?.occupiedLandIds) ? land.occupiedLandIds.map(normalizeLandId) : []),
-        normalizeLandId(land?.masterLandId),
-      ].filter(Boolean))
-      const visibleEffects = effects.filter(effect => occupiedIds.has(normalizeLandId(effect?.landId)))
-      if (visibleEffects.length === 0)
-        return land
-      const existing = Array.isArray(land?.interactionEffects) ? land.interactionEffects : []
-      const seen = new Set(existing.map((effect: any) => `${effect?.itemId}:${effect?.landId}:${effect?.usedAt || ''}`))
-      const mergedEffects = [...existing]
-      for (const effect of visibleEffects) {
-        const key = `${effect.itemId}:${effect.landId}:${effect.usedAt || ''}`
-        if (!seen.has(key)) {
-          seen.add(key)
-          mergedEffects.push(effect)
-        }
-      }
-      return { ...land, interactionEffects: mergedEffects }
-    })
-    return merged
-  }
-
-  function recordLandUpdates(updatedLandsInput: any[], effectsInput: FriendInteractionEffectDto[] = []) {
-    const updatedLands = Array.isArray(updatedLandsInput) ? updatedLandsInput.filter(Boolean) : []
-    const effects = Array.isArray(effectsInput) ? effectsInput.filter(effect => !!effect?.confirmed) : []
-    if (updatedLands.length === 0 && effects.length === 0)
-      return
-    landOverlay = {
-      lands: mergeLandUpdateList(landOverlay?.lands || [], updatedLands),
-      effects: [...(landOverlay?.effects || []), ...effects],
-      updatedAt: Date.now(),
-    }
-    lands.value = applyLandOverlay(mergeLandUpdateList(lands.value, updatedLands))
+  function isCurrentAccount(accountId: string) {
+    const accountStore = useAccountStore()
+    const currentId = String((accountStore.currentAccountId as { value?: string })?.value ?? accountStore.currentAccountId ?? '')
+    return currentId === String(accountId)
   }
 
   async function fetchLands(accountId: string) {
     if (!accountId)
-      return false
-    const sequence = ++landRequestSequence
+      return
+    const key = String(accountId)
+    const pending = pendingLandsFetches.get(key)
+    if (pending)
+      return pending
+    const request = fetchLandsOnce(key).finally(() => {
+      if (pendingLandsFetches.get(key) === request)
+        pendingLandsFetches.delete(key)
+      loading.value = pendingLandsFetches.size > 0
+    })
+    pendingLandsFetches.set(key, request)
     loading.value = true
-    loaded.value = false
-    error.value = ''
+    return request
+  }
+
+  async function fetchLandsOnce(requestedId: string) {
     try {
       const { data } = await api.get('/api/lands', {
-        headers: { 'x-account-id': accountId },
-        skipErrorToast: true,
-      } as any)
-      if (sequence !== landRequestSequence)
-        return false
+        headers: { 'x-account-id': requestedId },
+      })
+      if (!isCurrentAccount(requestedId))
+        return
       if (data && data.ok) {
-        lands.value = applyLandOverlay(data.data.lands || [])
+        lands.value = data.data.lands || []
         summary.value = data.data.summary || {}
+        weather.value = data.data.weather || null
+        // 已放置的互动道具数量有服务端上限（同种同时在场上限 1），页面要据此提示先清理。
         socialEvents.value = Array.isArray(data.data.socialEvents) ? data.data.socialEvents : []
-        career.value = data.data.career || null
-        return true
-      }
-      career.value = null
-      socialEvents.value = []
-      error.value = getApiErrorMessage(data, '无法读取土地数据')
-      return false
-    }
-    catch (cause: any) {
-      if (sequence !== landRequestSequence)
-        return false
-      career.value = null
-      socialEvents.value = []
-      error.value = getApiErrorMessage(cause, '无法读取土地数据，请稍后重试')
-      return false
-    }
-    finally {
-      if (sequence === landRequestSequence) {
-        loaded.value = true
-        loading.value = false
       }
     }
-  }
-
-  function resetLandState() {
-    landRequestSequence++
-    fertilizeRequestSequence++
-    lands.value = []
-    summary.value = {}
-    socialEvents.value = []
-    career.value = null
-    loading.value = false
-    loaded.value = false
-    error.value = ''
-    landOverlay = null
-    fertilizePending.value = false
-    fertilizeError.value = ''
-    resetInteractionState()
-  }
-
-  function interactionUsageKey(accountId: string, itemId: unknown) {
-    return `${String(accountId || '')}:${String(itemId || '')}`
-  }
-
-  function getInteractionUsedLandIds(accountId: string, itemId: unknown) {
-    return interactionUsedLandIds.value[interactionUsageKey(accountId, itemId)] || []
-  }
-
-  function resetInteractionState() {
-    interactionItemsRequestSequence++
-    interactionItems.value = []
-    interactionItemsLoading.value = false
-    interactionItemsError.value = ''
-    interactionUseError.value = ''
-    interactionItemsAccountId.value = ''
-    interactionUsedLandIds.value = {}
-  }
-
-  /** 读取背包中可对自己农场使用的特殊互动道具（服务端已按白名单过滤）。 */
-  async function fetchInteractionItems(accountId: string) {
-    const requestedAccountId = String(accountId || '').trim()
-    if (!requestedAccountId)
-      return false
-    const sequence = ++interactionItemsRequestSequence
-    if (interactionItemsAccountId.value !== requestedAccountId) {
-      interactionItems.value = []
-      interactionItemsAccountId.value = requestedAccountId
-    }
-    interactionItemsLoading.value = true
-    interactionItemsError.value = ''
-    try {
-      const res = await api.get('/api/farm/interaction-items', {
-        headers: { 'x-account-id': requestedAccountId },
-        skipErrorToast: true,
-      } as any)
-      if (sequence !== interactionItemsRequestSequence)
-        return false
-      if (!res.data?.ok) {
-        interactionItems.value = []
-        interactionItemsError.value = getApiErrorMessage(res.data, '无法读取可用的互动道具')
-        return false
-      }
-      interactionItems.value = Array.isArray(res.data?.data?.items) ? res.data.data.items : []
-      return true
-    }
-    catch (cause: any) {
-      if (sequence !== interactionItemsRequestSequence)
-        return false
-      interactionItems.value = []
-      interactionItemsError.value = getApiErrorMessage(cause, '无法读取可用的互动道具')
-      return false
-    }
-    finally {
-      if (sequence === interactionItemsRequestSequence)
-        interactionItemsLoading.value = false
-    }
-  }
-
-  async function useInteractionItemBatch(accountId: string, itemId: string, landIds: string[]) {
-    if (!accountId || !itemId || !Array.isArray(landIds) || landIds.length === 0)
-      return false
-    if (interactionUsePending.value)
-      return false
-    interactionUsePending.value = true
-    interactionUseError.value = ''
-    try {
-      const res = await api.post('/api/farm/interaction-items/use-batch', {
-        itemId,
-        landIds,
-      }, {
-        headers: { 'x-account-id': accountId },
-        skipErrorToast: true,
-      } as any)
-      if (!res.data?.ok) {
-        interactionUseError.value = getApiErrorMessage(res.data, '互动道具使用失败')
-        return false
-      }
-      const result = res.data.data as FriendInteractionBatchDto
-      if (result && typeof result.message === 'string')
-        result.message = normalizeApiErrorMessage(result.message)
-      for (const item of result?.results || []) {
-        if (item && typeof item.message === 'string')
-          item.message = normalizeApiErrorMessage(item.message)
-      }
-      if (Array.isArray(result?.items))
-        interactionItems.value = result.items
-      const key = interactionUsageKey(accountId, result.itemId)
-      const used = new Set(interactionUsedLandIds.value[key] || [])
-      for (const landId of result.usedLandIds || [])
-        used.add(String(landId))
-      interactionUsedLandIds.value = {
-        ...interactionUsedLandIds.value,
-        [key]: [...used].sort((left, right) => Number(left) - Number(right)),
-      }
-      recordLandUpdates(result?.updatedLands || [], result?.interactionEffects || [])
-      return result
-    }
-    catch (cause: any) {
-      interactionUseError.value = getApiErrorMessage(cause, '互动道具使用失败')
-      return false
-    }
-    finally {
-      interactionUsePending.value = false
+    catch (error) {
+      // 账号刚启动时 Worker 可能尚未登录；保留现状，等待下一次连接就绪后的刷新。
+      console.error('获取农田详情失败', error)
     }
   }
 
   async function fetchSeeds(accountId: string) {
     if (!accountId)
       return
-    const { data } = await api.get('/api/seeds', {
-      headers: { 'x-account-id': accountId },
-    })
-    if (data && data.ok)
-      seeds.value = data.data || []
-  }
-
-  async function fertilizeLand(accountId: string, landId: number, fertilizerType: FertilizerType) {
-    if (!accountId || !landId || fertilizePending.value)
-      return false
-    fertilizePending.value = true
-    const sequence = ++fertilizeRequestSequence
-    fertilizeError.value = ''
     try {
-      const res = await api.post('/api/farm/fertilize', {
-        landId,
-        fertilizerType,
-      }, {
+      const requestedId = String(accountId)
+      const { data } = await api.get('/api/seeds', {
         headers: { 'x-account-id': accountId },
-        skipErrorToast: true,
-      } as any)
-      if (sequence !== fertilizeRequestSequence)
-        return false
-      if (!res.data?.ok) {
-        fertilizeError.value = userFacingFertilizeError(res.data)
-        return false
-      }
-      const result = res.data.data as FertilizeLandResult
-      if (result?.updatedLand)
-        recordLandUpdates([result.updatedLand])
-      else
-        await fetchLands(accountId)
-      return result
+      })
+      if (!isCurrentAccount(requestedId))
+        return
+      if (data && data.ok)
+        seeds.value = data.data || []
     }
-    catch (cause: any) {
-      if (sequence !== fertilizeRequestSequence)
-        return false
-      fertilizeError.value = userFacingFertilizeError(cause)
-      return false
-    }
-    finally {
-      if (sequence === fertilizeRequestSequence)
-        fertilizePending.value = false
+    catch (error) {
+      // 启动阶段读取种子失败不应冒泡成全局未处理异常；保留已有列表，稍后刷新即可恢复。
+      console.error('获取种子列表失败', error)
     }
   }
 
-  async function fertilizeAll(accountId: string, fertilizerType: FertilizerType, landIds?: number[]) {
-    if (!accountId || fertilizePending.value)
-      return false
-    const sequence = ++fertilizeRequestSequence
-    fertilizePending.value = true
-    fertilizeError.value = ''
-    try {
-      const res = await api.post('/api/farm/fertilize-all', landIds ? { fertilizerType, landIds } : { fertilizerType }, {
-        headers: { 'x-account-id': accountId },
-        skipErrorToast: true,
-      } as any)
-      if (sequence !== fertilizeRequestSequence)
-        return false
-      if (!res.data?.ok) {
-        fertilizeError.value = userFacingFertilizeError(res.data)
-        return false
-      }
-      const result = res.data.data as FertilizeAllResult
-      recordLandUpdates(result.updatedLands || [])
-      return result
-    }
-    catch (cause: any) {
-      if (sequence !== fertilizeRequestSequence)
-        return false
-      fertilizeError.value = userFacingFertilizeError(cause)
-      return false
-    }
-    finally {
-      if (sequence === fertilizeRequestSequence)
-        fertilizePending.value = false
-    }
-  }
-
-  async function operate(accountId: string, opType: string, landId: number | null = null) {
+  async function fetchDogSkillGiftStatus(accountId: string) {
     if (!accountId)
-      return false
-    const res = await api.post('/api/farm/operate', { opType, landId }, {
+      return
+    const key = String(accountId)
+    const pending = pendingDogSkillFetches.get(key)
+    if (pending)
+      return pending
+    const request = fetchDogSkillGiftStatusOnce(key).finally(() => {
+      if (pendingDogSkillFetches.get(key) === request)
+        pendingDogSkillFetches.delete(key)
+      dogSkillGiftLoading.value = pendingDogSkillFetches.size > 0
+    })
+    pendingDogSkillFetches.set(key, request)
+    dogSkillGiftLoading.value = true
+    return request
+  }
+
+  async function fetchDogSkillGiftStatusOnce(requestedId: string) {
+    dogSkillGiftError.value = ''
+    try {
+      const { data } = await api.get('/api/dog/skill-gifts', {
+        headers: { 'x-account-id': requestedId },
+      })
+      if (isCurrentAccount(requestedId) && data?.ok)
+        dogSkillGiftPendingCount.value = Math.max(0, Number(data.data?.pendingCount) || 0)
+    }
+    catch (error: any) {
+      if (isCurrentAccount(requestedId))
+        dogSkillGiftError.value = String(error?.response?.data?.error || error?.message || '礼包状态读取失败')
+    }
+  }
+
+  async function claimDogSkillGifts(accountId: string) {
+    if (!accountId)
+      return null
+    dogSkillGiftLoading.value = true
+    dogSkillGiftError.value = ''
+    try {
+      const { data } = await api.post('/api/dog/skill-gifts/claim', {}, {
+        headers: { 'x-account-id': accountId },
+      })
+      if (!data?.ok)
+        throw new Error(data?.error || '礼包拾取失败')
+      if (isCurrentAccount(accountId))
+        dogSkillGiftPendingCount.value = Math.max(0, Number(data.data?.pending) || 0)
+      return data.data
+    }
+    catch (error: any) {
+      if (isCurrentAccount(accountId))
+        dogSkillGiftError.value = String(error?.response?.data?.error || error?.message || '礼包拾取失败')
+      return null
+    }
+    finally {
+      dogSkillGiftLoading.value = false
+    }
+  }
+
+  async function operate(accountId: string, opType: string) {
+    if (!accountId)
+      return
+    await api.post('/api/farm/operate', { opType }, {
       headers: { 'x-account-id': accountId },
     })
-    if (!res.data?.ok) {
-      throw new Error(getApiErrorMessage(res.data, '农场操作失败'))
-    }
-    landOverlay = null
     await fetchLands(accountId)
-    const result = res.data?.data || { hadWork: false, actions: [] }
-    if (result && typeof result.message === 'string')
-      result.message = normalizeApiErrorMessage(result.message)
-    return result
+  }
+
+  async function fertilizeLand(accountId: string, landId: number) {
+    if (!accountId)
+      return
+    // 上游接口要求显式化肥类型；页面确认文案一直是“有机肥料催熟”。
+    const { data } = await api.post('/api/farm/fertilize', { landId, fertilizerType: 'organic' }, {
+      headers: { 'x-account-id': accountId },
+    })
+    await fetchLands(accountId)
+    return data
+  }
+
+  /**
+   * 一键施肥：后端会重新读取最新土地快照，只对生长中的作物发送一次批量请求，
+   * 超时或部分成功都不会自动重试，避免重复推进阶段或重复消耗化肥。
+   */
+  async function fertilizeAllLands(accountId: string, fertilizerType: 'normal' | 'organic') {
+    if (!accountId)
+      return null
+    const { data } = await api.post('/api/farm/fertilize-all', { fertilizerType }, {
+      headers: { 'x-account-id': accountId },
+    })
+    await fetchLands(accountId)
+    return data?.data ?? null
   }
 
   return {
     lands,
     summary,
+    weather,
     socialEvents,
-    career,
     seeds,
     loading,
-    loaded,
-    error,
-    interactionItems,
-    interactionItemsLoading,
-    interactionItemsError,
-    interactionUsePending,
-    interactionUseError,
-    fertilizePending,
-    fertilizeError,
+    dogSkillGiftPendingCount,
+    dogSkillGiftLoading,
+    dogSkillGiftError,
+    clearFarmData,
     fetchLands,
-    resetLandState,
     fetchSeeds,
+    fetchDogSkillGiftStatus,
+    claimDogSkillGifts,
     operate,
-    fetchInteractionItems,
-    useInteractionItemBatch,
-    getInteractionUsedLandIds,
-    resetInteractionState,
     fertilizeLand,
-    fertilizeAll,
+    fertilizeAllLands,
   }
 })

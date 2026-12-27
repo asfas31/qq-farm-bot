@@ -25,6 +25,8 @@ export interface QqLoginTask {
 export interface QqMiniappLoginResult {
     code: string;
     nickname?: string;
+    /** NapCat 插件返回的当前登录 QQ 号，用于新增账号身份判重。 */
+    uin?: string;
 }
 
 function loginSettings(): LoginSettings {
@@ -55,14 +57,6 @@ function napCatErrorMessage(data: any): string {
             return '上一位 QQ 登录尚未注销，请稍后重试';
         case 'TASK_EXPIRED':
             return 'QQ 登录任务已过期，请重新获取二维码';
-        case 'NAPCAT_REINIT':
-            return 'QQ 登录内核正在重启，请稍后重试';
-        case 'NAPCAT_CORE_NOT_READY':
-            return 'QQ 登录内核尚未就绪，请稍后重试';
-        case 'NAPCAT_UNREACHABLE':
-            return '无法连接 NapCat 接口，请检查地址和服务状态';
-        case 'NAPCAT_TIMEOUT':
-            return 'NapCat 接口请求超时，请稍后重试';
         default:
             return `NapCat 接口返回失败${errorCode ? `（${errorCode}）` : ''}`;
     }
@@ -86,22 +80,6 @@ function normalizeTask(raw: any): QqLoginTask {
     };
 }
 
-/**
- * 把上游 NapCat/miniapp-auth 的结构化错误透传出来。
- *
- * 上游返回的 code / phase / retryAfterMs 决定前端该显示「冷却多少秒」还是「重新扫码」，
- * 之前一律压成一句「NapCat 接口返回失败」，用户既不知道能不能重试，也不知道要等多久。
- */
-function napCatError(code: string, message: string, extra: Record<string, unknown> = {}): Error & { code?: string, retryAfterMs?: number, phase?: string } {
-    const error: any = new Error(message);
-    error.code = code;
-    if (typeof extra.retryAfterMs === 'number' && Number.isFinite(extra.retryAfterMs))
-        error.retryAfterMs = extra.retryAfterMs;
-    if (typeof extra.phase === 'string')
-        error.phase = extra.phase;
-    return error;
-}
-
 async function requestNapCat(path: string, body: Record<string, unknown>, requireOk = true): Promise<any> {
     const settings = loginSettings();
     let response;
@@ -116,35 +94,14 @@ async function requestNapCat(path: string, body: Record<string, unknown>, requir
         });
     }
     catch (error: any) {
-        if (error?.code === 'ECONNABORTED' || error?.message?.includes('timeout')) {
-            throw napCatError('NAPCAT_TIMEOUT', 'NapCat 接口请求超时，请稍后重试');
-        }
-        throw napCatError('NAPCAT_UNREACHABLE', '无法连接 NapCat 接口，请检查地址和服务状态');
+        if (error?.code === 'ECONNABORTED' || error?.message?.includes('timeout'))
+            throw new Error('NapCat 接口请求超时，请检查服务状态');
+        throw new Error('无法连接 NapCat 接口，请检查地址和服务状态');
     }
 
     const data = response?.data;
     if (requireOk && (!data || typeof data !== 'object' || data.ok !== true)) {
-        const upstreamCode = String(data?.code || '').trim().toUpperCase();
-        const retryAfterMs = Number(data?.retryAfterMs);
-        // WORKFLOW_BUSY / NAPCAT_REINIT 都带 retryAfterMs：直接用它做冷却秒数。
-        if (upstreamCode === 'WORKFLOW_BUSY') {
-            throw napCatError('WORKFLOW_BUSY', napCatErrorMessage(data), {
-                retryAfterMs,
-                phase: data?.phase,
-            });
-        }
-        // 内核卡死并正在重启 NapCat：告诉用户稍等，重启完就能出码。
-        if (upstreamCode === 'NAPCAT_REINIT') {
-            throw napCatError('NAPCAT_REINIT', retryAfterMs > 0
-                ? `QQ 登录内核正在重启，请等待 ${Math.max(1, Math.round(retryAfterMs / 1000))} 秒后重试`
-                : 'QQ 登录内核正在重启，请稍后重试', { retryAfterMs });
-        }
-        // QRCode Get Error 属于 QQ 内核未就绪，可重试但有代价：给固定冷却。
-        const rawError = String(data?.error || '');
-        if (/qrcode (get|refresh) error/i.test(rawError)) {
-            throw napCatError('NAPCAT_CORE_NOT_READY', 'QQ 登录内核尚未就绪，请稍后重试', { retryAfterMs: 10_000 });
-        }
-        throw napCatError(upstreamCode || 'NAPCAT_API_ERROR', napCatErrorMessage(data), { retryAfterMs });
+        throw new Error(napCatErrorMessage(data));
     }
     return data;
 }
@@ -175,7 +132,11 @@ async function getMiniappCode(taskId: string): Promise<QqMiniappLoginResult> {
     if (!code)
         throw new Error('NapCat 未返回小程序授权 Code');
     const nickname = typeof data?.nickname === 'string' ? data.nickname.trim() : '';
-    return nickname ? { code, nickname } : { code };
+    const uin = String(data?.uin || data?.self_id || data?.user_id || '').trim();
+    const result: QqMiniappLoginResult = { code };
+    if (nickname) result.nickname = nickname;
+    if (uin) result.uin = uin;
+    return result;
 }
 
 async function cancelLoginTask(taskId: string): Promise<void> {
@@ -187,39 +148,10 @@ async function cancelLoginTask(taskId: string): Promise<void> {
     }, false);
 }
 
-export interface QqReinitResult {
-    mode: string;
-    coreReady: boolean;
-    isLogin: boolean;
-    restarting: boolean;
-    retryAfterMs?: number;
-    message: string;
-}
-
-/**
- * 手动初始化扫码内核。上游先做轻量重置（清孤儿任务/工作流/凭证并重刷二维码），
- * 内核确实没救时才重启 NapCat；重启是异步的，这里会拿到「正在重启」+ 建议冷却时间。
- */
-async function reinitializeLoginCore(): Promise<QqReinitResult> {
-    const data = await requestNapCat('/api/qq/reinit', {}, false);
-    if (!data || typeof data !== 'object')
-        throw napCatError('NAPCAT_API_ERROR', 'NapCat 未返回初始化结果');
-    const retryAfterMs = Number(data.retryAfterMs);
-    return {
-        mode: String(data.mode || ''),
-        coreReady: data.coreReady === true,
-        isLogin: data.isLogin === true,
-        restarting: data.restarting === true,
-        retryAfterMs: Number.isFinite(retryAfterMs) ? Math.max(0, Math.round(retryAfterMs)) : undefined,
-        message: typeof data.message === 'string' ? data.message : '',
-    };
-}
-
 export {
     cancelLoginTask,
     createLoginTask,
     getMiniappCode,
     QQ_MINIAPP_APP_ID,
     queryLoginStatus,
-    reinitializeLoginCore,
 };

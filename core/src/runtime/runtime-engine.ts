@@ -5,17 +5,18 @@ const { Worker } = require('node:worker_threads');
 const store = require('../models/store');
 const { updateRuntimeConfig } = require('../config/config');
 const { sendPushooMessage } = require('../services/push');
+const { createAutoCodeRefreshService } = require('./auto-code-refresh');
 const { createDataProvider } = require('./data-provider');
 const { createReloginReminderService } = require('./relogin-reminder');
-const { createDailyReportScheduler } = require('../services/daily-report');
-const { createRealtimePushService } = require('../services/realtime-push');
-const { updateAccountSnapshot } = require('../services/asset-snapshot');
 const { createRuntimeState } = require('./runtime-state');
 const { createWorkerManager } = require('./worker-manager');
+const { createWxKickoutRecoveryService } = require('./wx-kickout-recovery');
+const { WxLoginService } = require('../services/wx-login/service');
+const { wxCredentialStore } = require('../services/wx-login/credential-store');
 
 const { listHostedSessions, findAccountSession } = require('../session/ipc');
 
-const OPERATION_KEYS = ['harvest', 'farming', 'fertilize', 'plant', 'steal', 'helpFarming', 'taskClaim', 'sell', 'upgrade', 'weed', 'bug'];
+const OPERATION_KEYS = ['harvest', 'farming', 'fertilize', 'plant', 'steal', 'helpFarming', 'taskClaim', 'sell', 'upgrade'];
 
 interface RuntimeEngineOptions {
     processRef?: any;
@@ -71,13 +72,30 @@ function createRuntimeEngine(options: RuntimeEngineOptions = {}) {
         sendConfiguredPush,
     } = reloginReminder;
 
-    const realtimePush = createRealtimePushService({
-        store,
-        sendPushooMessage,
-        log,
+    const wxLogin = new WxLoginService();
+    // 多渠道凭据复用上游的续期、轮换落盘与失效判断；重登排程统一由五分钟刷新器管理。
+    const wxRecovery = createWxKickoutRecoveryService({
+        store, credentialStore: wxCredentialStore,
+        startWorker: (account: any) => startWorker(account),
+        isAccountRunning: (id: string) => !!workers[id],
+        allowRunningStartupRefresh: true,
+        pauseKeepaliveOnStop: true,
+        issueCode: (loginBuffer: string, appId: string, options: any = {}) =>
+            wxLogin.issueCode({ loginBuffer, provider: options.provider } as any, appId, options),
+        refreshLoginBuffer: (credential: any, options: any) => wxLogin.refreshLoginBuffer(credential, options),
+        refreshOAuthToken: (credential: any, options: any) => wxLogin.refreshOAuthToken(credential, options),
+        log, addAccountLog,
+    });
+    const autoCodeRefresh = createAutoCodeRefreshService({
+        store, log, addAccountLog,
+        wxLogin, credentialStore: wxCredentialStore, wxRecovery,
+        resolveWorkerControls: () => ({ startWorker, stopWorker, restartWorker,
+            startAccountWorker, resumeAccountWorker, stopAccountWorker,
+            hasWorker: (id: string) => !!workers[id],
+            isRunning: (id: string) => !!workers[id] && !workers[id].stopping && !workers[id].terminalHandled }),
     });
 
-    const { startWorker, stopWorker, restartWorker, callWorkerApi, startAccountWorker, stopAccountWorker, detachAllWorkers } = createWorkerManager({
+    const { startWorker, stopWorker, restartWorker, callWorkerApi, startAccountWorker, resumeAccountWorker, stopAccountWorker, detachAllWorkers: detachManagedWorkers } = createWorkerManager({
         fork,
         WorkerThread: Worker,
         runtimeMode,
@@ -93,12 +111,10 @@ function createRuntimeEngine(options: RuntimeEngineOptions = {}) {
         getOfflineAutoDeleteMs,
         triggerOfflineReminder,
         sendConfiguredPush,
-        onOperationEvent: (event: any) => realtimePush.recordEvent(event),
         addOrUpdateAccount: store.addOrUpdateAccount,
         deleteAccount: store.deleteAccount,
+        scheduleAutoRelogin: autoCodeRefresh.scheduleRelogin,
         onStatusSync: (accountId: string, status: any, accountName?: string) => {
-            // 保存最后一次已知资产，账号离线时每日报表仍能展示真实金币/等级。
-            updateAccountSnapshot(accountId, status);
             runtimeEvents.emit('status', { accountId, status, accountName });
             if (onStatusSync) onStatusSync(accountId, status, accountName);
         },
@@ -122,16 +138,17 @@ function createRuntimeEngine(options: RuntimeEngineOptions = {}) {
         broadcastConfigToWorkers,
         buildConfigSnapshotForAccount,
         broadcastGameConfigReload,
-        startWorker: startAccountWorker,
-        stopWorker: stopAccountWorker,
-        restartWorker,
-    });
-
-    const dailyReportScheduler = createDailyReportScheduler({
-        store,
-        provider: dataProvider,
-        sendPushooMessage,
-        log,
+        startWorker: autoCodeRefresh.startAccount,
+        stopWorker: async (accountRef: any) => {
+            const id = String(typeof accountRef === 'object' ? accountRef.id : accountRef);
+            autoCodeRefresh.stopAccount(id);
+            const account = store.getAccounts().accounts.find((entry: any) => String(entry.id) === id);
+            if (account) await stopAccountWorker(account);
+        },
+        restartWorker: autoCodeRefresh.restartAccount,
+        rescheduleAutoCodeRefresh: autoCodeRefresh.rescheduleAccount,
+        refreshAccountCode: autoCodeRefresh.refreshAccountCode,
+        onWxCredentialBound: autoCodeRefresh.onCredentialBound,
     });
 
     runtimeEvents.on('log', (entry: any) => {
@@ -164,11 +181,11 @@ function createRuntimeEngine(options: RuntimeEngineOptions = {}) {
         }
     }
 
-    function startAllAccounts(): void {
-        const accounts = (store.getAccounts().accounts || []);
+    async function startAllAccounts(): Promise<void> {
+        const accounts = (store.getAccounts().accounts || []).filter((account: any) => account.autoStart !== false);
         if (accounts.length > 0) {
             log('系统', `发现 ${accounts.length} 个账号，正在启动...`);
-            accounts.forEach((acc: any) => startWorker(acc));
+            for (const acc of accounts) await autoCodeRefresh.startAccount(acc);
         } else {
             log('系统', '未发现账号，请访问管理面板添加账号');
         }
@@ -176,7 +193,7 @@ function createRuntimeEngine(options: RuntimeEngineOptions = {}) {
 
     async function start(options: { startAdminServer?: boolean; autoStartAccounts?: boolean } = {}): Promise<void> {
         const shouldStartAdminServer = options.startAdminServer !== false;
-        const shouldAutoStartAccounts = options.autoStartAccounts !== false;
+        const shouldAutoStartAccounts = options.autoStartAccounts !== false && processRef.env.FARM_AUTO_START !== '0';
 
         const savedSystemConfig = store.getSystemConfig();
         if (savedSystemConfig) {
@@ -192,18 +209,31 @@ function createRuntimeEngine(options: RuntimeEngineOptions = {}) {
             const sessions = await listHostedSessions();
             for (const account of store.getAccounts().accounts) {
                 const session = findAccountSession(sessions, account);
-                if (session || shouldAutoStartAccounts) startWorker(account, session?.sessionId);
+                if (session) {
+                    if (startWorker(account, session.sessionId)) autoCodeRefresh.adoptAccount(account);
+                } else if (shouldAutoStartAccounts && account.autoStart !== false) {
+                    await autoCodeRefresh.startAccount(account);
+                }
             }
         } else if (shouldAutoStartAccounts) {
-            startAllAccounts();
+            await startAllAccounts();
         }
-        dailyReportScheduler.start();
     }
 
     function stopAllAccounts(): void {
+        autoCodeRefresh.stopAll();
         for (const accountId of Object.keys(workers)) {
             stopWorker(accountId);
         }
+    }
+
+    async function detachAllWorkers(): Promise<void> {
+        autoCodeRefresh.stopAll();
+        await detachManagedWorkers();
+    }
+
+    function shutdown(): void {
+        stopAllAccounts();
     }
 
     return {
@@ -214,13 +244,8 @@ function createRuntimeEngine(options: RuntimeEngineOptions = {}) {
         start,
         startAllAccounts,
         stopAllAccounts,
-        dailyReportScheduler,
-        realtimePush,
-        detachAllWorkers: async () => {
-            dailyReportScheduler.stop();
-            realtimePush.stop();
-            await detachAllWorkers();
-        },
+        detachAllWorkers,
+        shutdown,
         broadcastConfigToWorkers,
         broadcastGameConfigReload,
         startWorker,

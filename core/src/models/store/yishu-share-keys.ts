@@ -1,127 +1,165 @@
 export {};
-/**
- * 以薯换福「分享标识」按 gid 落盘。
- *
- * 2026-11-28 热更后，查价(cmd 92)和卖薯(cmd 93)都必须在 params.shop 里
- * 回传对方当天的 share_key；只带 gid 会拿到自己铺子的假行情或被限流。
- * 每个账号进程只写自己那份，别的进程只读，避免多进程覆盖同一 JSON。
- */
 
+/**
+ * 以薯换福：好友铺子的「分享标识」缓存。
+ *
+ * 背景（2026-11-28 15:29 抓包）：每日分享（cmd 98）后，分享出去的铺子卡片会带一个
+ * 当天唯一的 share_key（UUID 形式）。别人点卡片进活动卖薯时，cmd 92 / cmd 93 的
+ * params 里必须原样带上 {activity_id, gid, share_key}，只带 gid 的旧「强制卖」方式
+ * 从这天起不再成交。
+ *
+ * 标识只在「本人分享」的回包里下发，服务端没有按 gid 反查好友标识的接口，
+ * 所以：
+ *   - 本账号每次分享成功后，把自己的标识落盘；
+ *   - 面板里其它账号分享过，也会各自落盘到同一目录，本账号扫描时直接读文件；
+ *   - 没有落盘标识的好友，连价都查不到（服务端会退回自己铺子的数据），前端会明确提示原因。
+ *
+ * 时效：**同一个 gid 当天标识固定不变，第二天换新**。所以按 dateKey 记账即可，
+ * 当天不必重复分享；跨日对不上就当没有，等它下次分享自动补回来。
+ *
+ * 按 gid 一文件：每个账号进程只写自己的那一个，多进程不会互相覆盖，
+ * 也不需要额外的文件锁。跨日自动失效（dateKey 对不上就当没有）。
+ */
 const fs = require('node:fs');
 const path = require('node:path');
-const { getDataDir } = require('../../config/runtime-paths');
+const { readJsonFile, writeJsonFileAtomic } = require('../../services/json-db');
+const { YISHU_SHARE_KEYS_DIR } = require('./shared-state');
 
-interface ShareKeyRecord {
-    gid: string;
-    shareKey: string;
-    dateKey: string;
-    source: 'share' | 'manual';
-    updatedAt: number;
+const SHARE_KEY_PATTERN = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const HEX_KEY_PATTERN = /^[0-9a-fA-F]{32}$/;
+
+function ensureYishuShareKeysDir(): string {
+    if (!fs.existsSync(YISHU_SHARE_KEYS_DIR)) {
+        fs.mkdirSync(YISHU_SHARE_KEYS_DIR, { recursive: true });
+    }
+    return YISHU_SHARE_KEYS_DIR;
 }
 
-const DIR = path.join(getDataDir(), 'yishu_share_keys');
-
-function ensureDir(): void {
-    if (!fs.existsSync(DIR)) fs.mkdirSync(DIR, { recursive: true });
+function shareKeyFile(gid: unknown): string {
+    const safe = String(gid || '').replace(/[^\w-]/g, '_');
+    return path.join(ensureYishuShareKeysDir(), `${safe}.json`);
 }
 
-function fileFor(gid: string): string {
-    return path.join(DIR, `${String(gid).replace(/[^0-9a-zA-Z_-]/g, '')}.json`);
+/**
+ * 把任意来源（分享链接、手填、抓包）里的标识规范化成 UUID 形式。
+ * 接受带连字符的 UUID、32 位裸十六进制、以及含 share_key=... 的整条链接/文本。
+ * 解析不出来返回空串，由调用方决定是报错还是跳过。
+ */
+function normalizeShareKey(input: unknown): string {
+    const text = String(input || '').trim();
+    if (!text) return '';
+    const uuid = text.match(/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/);
+    if (uuid) return uuid[0].toLowerCase();
+    const hex = text.match(/[0-9a-fA-F]{32}/);
+    if (hex && HEX_KEY_PATTERN.test(hex[0])) {
+        const raw = hex[0].toLowerCase();
+        return `${raw.slice(0, 8)}-${raw.slice(8, 12)}-${raw.slice(12, 16)}-${raw.slice(16, 20)}-${raw.slice(20)}`;
+    }
+    return '';
 }
 
-function readRecord(gid: unknown): ShareKeyRecord | null {
+function isValidShareKey(value: unknown): boolean {
+    return SHARE_KEY_PATTERN.test(String(value || ''));
+}
+
+function readYishuShareKey(gid: unknown): { gid: string; shareKey: string; activityId: string; dateKey: string; source: string; updatedAt: number } | null {
     const id = String(gid || '').trim();
     if (!id) return null;
     try {
-        const parsed = JSON.parse(fs.readFileSync(fileFor(id), 'utf8'));
-        if (!parsed || typeof parsed !== 'object') return null;
+        const file = shareKeyFile(id);
+        if (!fs.existsSync(file)) return null;
+        const data = readJsonFile(file);
+        const shareKey = normalizeShareKey(data?.shareKey);
+        if (!shareKey) return null;
         return {
-            gid: String(parsed.gid || id),
-            shareKey: String(parsed.shareKey || ''),
-            dateKey: String(parsed.dateKey || ''),
-            source: parsed.source === 'manual' ? 'manual' : 'share',
-            updatedAt: Number(parsed.updatedAt) || 0,
+            gid: id,
+            shareKey,
+            activityId: String(data?.activityId || ''),
+            dateKey: String(data?.dateKey || ''),
+            // share = 本账号分享时自动落盘；manual = 用户手填的标识。
+            // 界面上要区分：手填那条如果是错的，只能靠用户自己认出来。
+            source: String(data?.source || 'share'),
+            updatedAt: Number(data?.updatedAt) || 0,
         };
     } catch {
+        // 单个文件损坏当作没有，不影响比价与出售流程。
         return null;
     }
 }
 
-function writeRecord(record: ShareKeyRecord): ShareKeyRecord {
-    ensureDir();
-    const file = fileFor(record.gid);
-    const temp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(temp, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
-    fs.renameSync(temp, file);
-    return record;
+/**
+ * 取某 gid 在指定日期（服务器日期，形如 2026-11-28）的分享标识。
+ * dateKey 传空表示不校验日期，只读文件里的值（导入功能用）。
+ */
+function findYishuShareKey(gid: unknown, dateKey: string): { shareKey: string; activityId: string } | null {
+    const entry = readYishuShareKey(gid);
+    if (!entry) return null;
+    if (dateKey && entry.dateKey && entry.dateKey !== dateKey) return null;
+    return { shareKey: entry.shareKey, activityId: entry.activityId };
 }
 
-/** 只返回当天落盘的标识；跨日一律当没有，避免拿昨天的 key 去撞网关。 */
-function getShareKey(gid: unknown, dateKey: string): ShareKeyRecord | null {
-    const record = readRecord(gid);
-    if (!record || !record.shareKey || !dateKey || record.dateKey !== dateKey) return null;
-    return record;
-}
-
-/** cmd 98 分享成功后写入；服务端下发的权威值不能被手填覆盖。 */
-function saveShareKey(gid: unknown, shareKey: unknown, dateKey: string, source: 'share' | 'manual' = 'share'): ShareKeyRecord | null {
+function writeYishuShareKey(gid: unknown, input: { shareKey: unknown; activityId?: unknown; dateKey?: unknown; source?: unknown }): boolean {
     const id = String(gid || '').trim();
-    const key = extractShareKey(shareKey);
-    if (!id || !key || !dateKey) return null;
-    const old = readRecord(id);
-    if (source === 'manual' && old && old.dateKey === dateKey && old.source === 'share') {
-        throw Object.assign(new Error('服务端下发的分享标识不能用手填值覆盖'), { code: 'YSHF_SHARE_KEY_LOCKED' });
-    }
-    if (old && source === 'manual' && old.dateKey === dateKey && old.shareKey === key) {
-        return old;
-    }
-    return writeRecord({ gid: id, shareKey: key, dateKey, source, updatedAt: Date.now() });
-}
-
-function removeShareKey(gid: unknown): boolean {
-    const id = String(gid || '').trim();
-    if (!id) return false;
+    const shareKey = normalizeShareKey(input?.shareKey);
+    if (!id || !shareKey) return false;
     try {
-        fs.unlinkSync(fileFor(id));
+        writeJsonFileAtomic(shareKeyFile(id), {
+            shareKey,
+            activityId: String(input?.activityId || ''),
+            dateKey: String(input?.dateKey || ''),
+            source: String(input?.source || 'share'),
+            updatedAt: Date.now(),
+        });
         return true;
-    } catch (err: any) {
-        return err?.code === 'ENOENT' ? false : false;
+    } catch {
+        return false;
     }
 }
 
-/** 列出当天有标识的 gid，供比价候选池使用。 */
-function listShareKeys(dateKey: string): ShareKeyRecord[] {
-    ensureDir();
-    const result: ShareKeyRecord[] = [];
-    for (const name of fs.readdirSync(DIR)) {
-        if (!name.endsWith('.json')) continue;
-        const record = readRecord(name.slice(0, -5));
-        if (record && record.shareKey && (!dateKey || record.dateKey === dateKey)) result.push(record);
+/** 一次读出目录下所有标识，供比价扫描时按 gid 查表，避免每家铺子都读一次盘。 */
+function listYishuShareKeys(): Map<string, { shareKey: string; activityId: string; dateKey: string; source: string }> {
+    const result = new Map<string, { shareKey: string; activityId: string; dateKey: string; source: string }>();
+    try {
+        const dir = ensureYishuShareKeysDir();
+        for (const file of fs.readdirSync(dir)) {
+            if (!/\.json$/i.test(file)) continue;
+            const entry = readYishuShareKey(file.replace(/\.json$/i, ''));
+            if (entry) {
+                result.set(entry.gid, {
+                    shareKey: entry.shareKey,
+                    activityId: entry.activityId,
+                    dateKey: entry.dateKey,
+                    source: entry.source,
+                });
+            }
+        }
+    } catch {
+        // 目录不存在就当作没有任何标识
     }
     return result;
 }
 
-/** 从粘贴的分享链接或原始 UUID 里提取 share_key。 */
-function extractShareKey(input: unknown): string {
-    const text = String(input ?? '').trim();
-    if (!text) return '';
-    let value = text;
+/** 删掉某个 gid 的标识：比价列表里「移除这家」走这里。 */
+function removeYishuShareKey(gid: unknown): boolean {
+    const id = String(gid || '').trim();
+    if (!id) return false;
     try {
-        const url = new URL(text);
-        const found = url.searchParams.get('share_key') || url.searchParams.get('key') || url.searchParams.get('shop_key');
-        if (found) value = found;
+        const file = shareKeyFile(id);
+        if (!fs.existsSync(file)) return false;
+        fs.unlinkSync(file);
+        return true;
     } catch {
-        // 不是完整 URL 就按原文/内嵌 UUID 处理
+        return false;
     }
-    const uuid = value.match(/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/);
-    return (uuid ? uuid[0] : value).trim().slice(0, 256);
 }
 
 module.exports = {
-    getShareKey,
-    saveShareKey,
-    removeShareKey,
-    listShareKeys,
-    extractShareKey,
-    readRecord,
+    ensureYishuShareKeysDir,
+    normalizeShareKey,
+    isValidShareKey,
+    readYishuShareKey,
+    findYishuShareKey,
+    writeYishuShareKey,
+    listYishuShareKeys,
+    removeYishuShareKey,
 };

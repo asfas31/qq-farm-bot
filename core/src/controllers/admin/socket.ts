@@ -13,20 +13,11 @@ const { getActiveWebBuildId } = require('./web-version');
 
 const {
     resolveAccId,
-    getAccountList,
 } = require('./middleware');
-const userStore = require('../../models/user-store');
 
 function applySocketSubscription(ctx: AdminContext, socket: any, accountRef: string = ''): void {
     const incoming = String(accountRef || '').trim();
-    let resolved = incoming && incoming !== 'all' ? resolveAccId(ctx, incoming) : '';
-
-    // 普通用户只允许订阅自己名下的账号，避免房间串数据。
-    const auth = socket.data.auth || null;
-    if (resolved && auth && auth.role !== 'admin') {
-        const target = getAccountList(ctx).find((account: any) => String(account.id) === resolved);
-        if (!target || String(target.ownerId || '') !== auth.userId) resolved = '';
-    }
+    const resolved = incoming && incoming !== 'all' ? resolveAccId(ctx, incoming) : '';
 
     for (const room of socket.rooms) {
         if (room.startsWith('account:')) socket.leave(room);
@@ -42,19 +33,14 @@ function applySocketSubscription(ctx: AdminContext, socket: any, accountRef: str
 
     try {
         const targetId = socket.data.accountId || '';
-        const isAdminSocket = !auth || auth.role === 'admin';
-        const ownedIds = new Set<string>(getAccountList(ctx)
-            .filter((account: any) => isAdminSocket || String(account.ownerId || '') === auth.userId)
-            .map((account: any) => String(account.id)));
         if (targetId && ctx.provider && typeof ctx.provider.getStatus === 'function') {
             const currentStatus = ctx.provider.getStatus(targetId);
             socket.emit('status:update', { accountId: targetId, status: currentStatus });
         }
         if (ctx.provider && typeof ctx.provider.getLogs === 'function') {
-            // 冗余缓存：逐块务农日志密集，前端要先聚合再截断，快照给足原始行
+            // 逐块务农日志密集，前端先聚合再截断，快照给足原始行以免聚合前被裁掉。
             let currentLogs: any[] = ctx.provider.getLogs(targetId, { limit: 500 });
             if (!Array.isArray(currentLogs)) currentLogs = [];
-            if (!isAdminSocket) currentLogs = currentLogs.filter((entry: any) => ownedIds.has(String(entry?.accountId || '')));
 
             socket.emit('logs:snapshot', {
                 accountId: targetId || 'all',
@@ -64,7 +50,6 @@ function applySocketSubscription(ctx: AdminContext, socket: any, accountRef: str
         if (ctx.provider && typeof ctx.provider.getAccountLogs === 'function') {
             let currentAccountLogs: any[] = ctx.provider.getAccountLogs(100);
             if (!Array.isArray(currentAccountLogs)) currentAccountLogs = [];
-            if (!isAdminSocket) currentAccountLogs = currentAccountLogs.filter((entry: any) => ownedIds.has(String(entry?.accountId || '')));
 
             socket.emit('account-logs:snapshot', {
                 logs: currentAccountLogs,
@@ -93,12 +78,9 @@ function setupSocketIO(ctx: AdminContext): void {
             ? String(socket.handshake.headers['x-admin-token'])
             : '';
         const token = authToken || headerToken;
-        const session = token ? userStore.getSession(token) : null;
-        // 只认 sessions.json 里的会话，避免被作废的 token 通过旧兼容分支继续连上 socket
-        if (!token || !session) {
+        if (!token || !ctx.tokens.has(token)) {
             return next(new Error('Unauthorized'));
         }
-        socket.data.auth = { userId: session.userId, role: session.role, username: session.username };
         socket.data.adminToken = token;
         return next();
     });
@@ -156,6 +138,7 @@ function setupSocketIO(ctx: AdminContext): void {
         socket.emit('ready', { ok: true, ts: Date.now(), webBuildId: getActiveWebBuildId() });
 
         socket.on('subscribe', (payload: any) => {
+            if (!ctx.tokens.has(socket.data.adminToken)) return socket.disconnect(true);
             const body = (payload && typeof payload === 'object') ? payload : {};
             applySocketSubscription(ctx, socket, body.accountId || '');
         });

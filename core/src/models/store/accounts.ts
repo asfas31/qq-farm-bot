@@ -61,23 +61,34 @@ function normalizeAccount(raw: any): Account {
         platform: String(source.platform || 'qq'),
         uin: String(source.uin || ''),
         qq: String(source.qq || source.uin || ''),
+        wxid: String(source.wxid || ''),
+        loginBuffer: String(source.loginBuffer || ''),
+        refreshtoken: String(source.refreshtoken || ''),
+        accesstoken: String(source.accesstoken || ''),
         avatar: String(source.avatar || source.avatarUrl || ''),
-        ownerId: String(source.ownerId || ''),
         createdAt: Number(source.createdAt) || Date.now(),
         updatedAt: Number(source.updatedAt) || Date.now(),
+        // 旧账号没有该字段时默认视为未启用：引入该字段前服务重启从不自动拉起账号，
+        // 升级后不能突然全部启动；手动启动成功一次后才写入 true。
+        autoStart: typeof source.autoStart === 'boolean' ? source.autoStart : false,
     };
     const nick = String(source.nick || '').trim();
     if (nick) account.nick = nick;
+    // 身份字段只在确实存在时写入，避免旧数据被盖上空字符串而影响判重。
+    const openid = String(source.openid || source.wxid || '').trim();
+    if (openid) account.openid = openid;
+    const gid = String(source.gid || '').trim();
+    if (gid) account.gid = gid;
     return account;
 }
 
 function addOrUpdateAccount(acc: Partial<Account> & { avatarUrl?: string }): AccountsData {
-    const { ensureAccountConfig, setKnownFriendGids } = require('./account-config');
+    const { ensureAccountConfig } = require('./account-config');
     const data = getAccounts();
     let touchedAccountId = '';
     const source: any = acc || {};
     const cleanAccount: any = {};
-    for (const key of ['id', 'name', 'code', 'platform', 'uin', 'qq', 'avatar', 'avatarUrl', 'nick', 'ownerId', 'knownFriendGids']) {
+    for (const key of ['id', 'name', 'code', 'platform', 'uin', 'qq', 'avatar', 'avatarUrl', 'nick', 'wxid', 'loginBuffer', 'refreshtoken', 'accesstoken', 'autoStart', 'openid', 'gid']) {
         if (source[key] !== undefined) cleanAccount[key] = source[key];
     }
     acc = cleanAccount;
@@ -97,18 +108,21 @@ function addOrUpdateAccount(acc: Partial<Account> & { avatarUrl?: string }): Acc
             platform: acc.platform || 'qq',
             uin: acc.uin ? String(acc.uin) : '',
             qq: acc.qq ? String(acc.qq) : (acc.uin ? String(acc.uin) : ''),
+            wxid: String(acc.wxid || ''),
+            loginBuffer: String(acc.loginBuffer || ''),
+            refreshtoken: String(acc.refreshtoken || ''),
+            accesstoken: String(acc.accesstoken || ''),
             avatar: acc.avatar || acc.avatarUrl || '',
-            ownerId: acc.ownerId ? String(acc.ownerId) : '',
+            openid: acc.openid ? String(acc.openid) : '',
+            gid: acc.gid ? String(acc.gid) : '',
+            // 新账号由随后的 startAccount 成功后写入 true；启动失败时保持 false。
+            autoStart: typeof acc.autoStart === 'boolean' ? acc.autoStart : false,
             createdAt: Date.now(),
             updatedAt: Date.now(),
         });
     }
     if (touchedAccountId) {
         ensureAccountConfig(touchedAccountId);
-        // QQ 自动抓包会顺带拿到好友 GID，建号时直接落库，省掉首次巡查同步。
-        if (Array.isArray(source.knownFriendGids) && source.knownFriendGids.length) {
-            setKnownFriendGids(touchedAccountId, source.knownFriendGids);
-        }
     }
     saveAccounts(data);
     return data;

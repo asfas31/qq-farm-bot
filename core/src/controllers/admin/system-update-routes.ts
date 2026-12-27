@@ -3,11 +3,7 @@ import type { AdminContext } from './context';
 export {};
 
 const systemUpdate = require('../../services/system-update');
-const loginAudit = require('../../services/login-audit');
-const { createModuleLogger } = require('../../services/logger');
-const { createAuthRequired, getAuth, getClientIp, handleApiError } = require('./middleware');
-
-const adminLogger = createModuleLogger('admin');
+const { createAuthRequired, handleApiError } = require('./middleware');
 
 function sendUpdateError(res: Response, err: any): void {
     if (Number.isInteger(err?.statusCode)) {
@@ -45,44 +41,6 @@ function mountSystemUpdateRoutes(app: Application, ctx: AdminContext): void {
     app.post('/api/system/update/pull', authRequired, async (_req: Request, res: Response) => {
         try {
             const data = await systemUpdate.pullSystemUpdates();
-            res.json({ ok: true, data });
-        } catch (err: any) {
-            sendUpdateError(res, err);
-        }
-    });
-
-    app.post('/api/system/restart', authRequired, async (req: Request, res: Response) => {
-        try {
-            const data = await systemUpdate.restartSystemService();
-            const auth = getAuth(req);
-            const clientIp = getClientIp(req);
-            // 重启会断掉全部账号会话，必须留痕：谁、从哪个 IP、什么时候点的。
-            adminLogger.info('面板触发重启服务', {
-                username: auth?.username || 'unknown',
-                role: auth?.role || 'unknown',
-                ip: clientIp,
-                manager: data?.manager,
-            });
-            loginAudit.recordLoginAudit({
-                username: auth?.username || 'unknown',
-                role: (auth?.role as any) || 'unknown',
-                ip: clientIp,
-                action: 'restart',
-                result: 'success',
-                reason: `manager=${data?.manager || 'unknown'}`,
-                userAgent: String(req.headers['user-agent'] || ''),
-            });
-            // 等响应发完再退出：client.js 的 SIGTERM 处理会停 HTTP 服务并 detach worker，
-            // 之后由 systemd / start.sh 自动拉起新进程。
-            res.once('finish', () => {
-                setTimeout(() => {
-                    try {
-                        process.kill(process.pid, 'SIGTERM');
-                    } catch {
-                        process.exit(0);
-                    }
-                }, data.delayMs);
-            });
             res.json({ ok: true, data });
         } catch (err: any) {
             sendUpdateError(res, err);

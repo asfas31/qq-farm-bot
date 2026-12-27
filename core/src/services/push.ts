@@ -1,5 +1,5 @@
 import type { OfflineReminderChannel } from '../types/config';
-import { isPushChannelConfigured, parseQQBotTarget, PUSHOO_CHANNELS } from '../config/push-channels';
+import { isPushChannelConfigured, PUSHOO_CHANNELS } from '../config/push-channels';
 /**
  * 推送接口封装（基于 pushoo）
  */
@@ -10,16 +10,6 @@ const pushoo = require('pushoo').default;
 
 const DINGTALK_WEBHOOK_PREFIX = 'https://oapi.dingtalk.com/robot/send?access_token=';
 const MEOW_DEFAULT_BASE_URL = 'https://api.chuckfang.com';
-const QQ_BOT_TOKEN_URL = 'https://bots.qq.com/app/getAppAccessToken';
-const QQ_BOT_API_BASE = 'https://api.sgroup.qq.com';
-const QQ_BOT_SANDBOX_API_BASE = 'https://sandbox.api.sgroup.qq.com';
-// access_token 两小时有效，按 AppID + Secret 摘要缓存并在到期前 60 秒刷新，
-// 避免换过 AppSecret 后继续复用旧 token。
-const qqBotTokenCache = new Map<string, { token: string, expiresAt: number }>();
-
-function qqBotCacheKey(appId: string, appSecret: string): string {
-    return `${appId}:${crypto.createHash('sha256').update(appSecret).digest('hex').slice(0, 12)}`;
-}
 
 function assertRequiredText(name: string, value: any): string {
     const text: string = String(value || '').trim();
@@ -77,22 +67,13 @@ async function sendDingTalkMessage(payload: any): Promise<any> {
     const url = buildDingTalkWebhook(payload.endpoint, payload.token, payload.secret);
     const title = assertRequiredText('title', payload.title);
     const content = assertRequiredText('content', payload.content);
-    const markdown = String(payload.markdown || '').trim();
-    // 钉钉机器人支持 markdown，有卡片时用 markdown 保留加粗/引用；失败再退回纯文本。
-    const body = markdown
-        ? { msgtype: 'markdown', markdown: { title, text: markdown } }
-        : { msgtype: 'text', text: { content: `${title}\n${content}` } };
-    const response = await axios.post(url, body, { timeout: 15000 });
-    const data: any = response.data;
-    // 机器人开了关键词/格式限制时 markdown 会被拒，降级成文本再试一次，保证通知不丢。
-    if (markdown && data && Number(data.errcode) !== 0) {
-        const fallback = await axios.post(url, {
-            msgtype: 'text',
-            text: { content: `${title}\n${content}` },
-        }, { timeout: 15000 });
-        return fallback.data;
-    }
-    return data;
+    const response = await axios.post(url, {
+        msgtype: 'text',
+        text: {
+            content: `${title}\n${content}`,
+        },
+    });
+    return response.data;
 }
 
 /**
@@ -116,7 +97,7 @@ async function sendMeowMessage(payload: any): Promise<any> {
     const response = await axios.post(url, {
         title,
         msg: content,
-    }, { timeout: 15000 });
+    });
     const data: any = (response && response.data && typeof response.data === 'object') ? response.data : {};
     const status: number = Number(data.status);
     if (Number.isFinite(status) && status !== 200) {
@@ -131,94 +112,20 @@ async function sendMeowMessage(payload: any): Promise<any> {
     return data;
 }
 
-async function getQQBotAccessToken(appId: string, appSecret: string): Promise<string> {
-    const cacheKey = qqBotCacheKey(appId, appSecret);
-    const cached = qqBotTokenCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now() + 60_000) return cached.token;
-    let data: any = null;
-    try {
-        const response = await axios.post(QQ_BOT_TOKEN_URL, {
-            appId,
-            clientSecret: appSecret,
-        }, { timeout: 15000 });
-        data = response.data;
-    } catch (error: any) {
-        data = error?.response?.data;
-    }
-    const token = String(data?.access_token || '').trim();
-    if (!token) {
-        const reason = String(data?.message || data?.errmsg || data?.error || '接口未返回 access_token');
-        throw new Error(`QQ 机器人获取 Token 失败：${reason}`.slice(0, 300));
-    }
-    const expiresIn = Math.max(60, Number(data?.expires_in) || 7200);
-    qqBotTokenCache.set(cacheKey, { token, expiresAt: Date.now() + expiresIn * 1000 });
-    return token;
-}
+// 各渠道成功码并不统一：bark 回 { code: 200, message: 'success' }，pushplus 回 { code: 200 }，
+// Server酱 回 { code: 0 }，钉钉回 { errcode: 0 }，MeoW 回 { status: 200 }。
+// 把这些统一视作成功，避免「通知已收到却提示失败」。
+const PUSH_SUCCESS_CODES = new Set(['', 'ok', '0', '200', 'success', 'true']);
 
-/**
- * QQ 官方机器人推送。endpoint 配置为 c2c:OPENID / group:GROUP_OPENID / channel:CHANNEL_ID，
- * 沙箱环境在前面加 sandbox@。token 字段放 AppID，secret 字段放 AppSecret。
- * 主动消息不带 msg_id，受官方主动消息配额限制；msg_seq 每次随机以保证唯一。
- */
-async function sendQQBotMessage(payload: any): Promise<any> {
-    const target = parseQQBotTarget(payload.endpoint);
-    if (!target) {
-        throw new Error('QQ 机器人推送目标格式无效，应为 c2c:OPENID / group:GROUP_OPENID / channel:CHANNEL_ID');
-    }
-    const appId = assertRequiredText('QQ 机器人 AppID', payload.token);
-    const appSecret = assertRequiredText('QQ 机器人 AppSecret', payload.secret);
-    const title = assertRequiredText('title', payload.title);
-    const content = assertRequiredText('content', payload.content);
-    const text = `${title}\n${content}`.slice(0, 1800);
-    const markdownText = String(payload.markdown || '').trim().slice(0, 4000);
-    const useMarkdown = Boolean(markdownText) && target.type !== 'channel';
-    const textBody: any = target.type === 'channel'
-        ? { content: text }
-        : { content: text, msg_type: 0, msg_seq: crypto.randomInt(1, 1_000_000) };
-    const markdownBody: any = {
-        msg_type: 2,
-        markdown: { content: markdownText },
-        msg_seq: crypto.randomInt(1, 1_000_000),
-    };
-    const base = target.sandbox ? QQ_BOT_SANDBOX_API_BASE : QQ_BOT_API_BASE;
-    const path = target.type === 'c2c'
-        ? `/v2/users/${encodeURIComponent(target.target)}/messages`
-        : target.type === 'group'
-            ? `/v2/groups/${encodeURIComponent(target.target)}/messages`
-            : `/channels/${encodeURIComponent(target.target)}/messages`;
-    const accessToken = await getQQBotAccessToken(appId, appSecret);
-    const requestOptions = {
-        headers: {
-            Authorization: `QQBot ${accessToken}`,
-            'X-Union-Appid': appId,
-            'Content-Type': 'application/json',
-        },
-        timeout: 15000,
-    };
-    const post = (body: any) => axios.post(`${base}${path}`, body, requestOptions)
-        .then((response: any) => response.data);
-
-    const isMarkdownRejected = (code: number) => code === 40034127 || code === 40034011 || code === 40034024
-        || code === 22006 || code === 304004 || code === 40034008;
-    try {
-        const data: any = useMarkdown ? await post(markdownBody) : await post(textBody);
-        const code = Number(data?.code);
-        // Markdown 权限/格式问题自动降级为纯文本，保证通知不丢。
-        if (useMarkdown && isMarkdownRejected(code)) {
-            return await post(textBody);
-        }
-        return data;
-    } catch (error: any) {
-        const data = error?.response?.data;
-        // QQ 接口业务错误也走 200；非 2xx 且是 Markdown 权限问题时同样降级重试。
-        if (data && typeof data === 'object') {
-            if (useMarkdown && isMarkdownRejected(Number(data.code))) {
-                return await post(textBody);
-            }
-            return data;
-        }
-        throw error;
-    }
+/** 判断推送渠道返回值是否表示成功。raw.error 存在即视为失败。 */
+function isPushResultSuccess(raw: any): boolean {
+    if (!raw || typeof raw !== 'object') return false;
+    if (raw.error || raw.ok === false || raw.success === false) return false;
+    // 渠道若给了显式状态字段，以它为准，避免 status=500 之类被空 code 兜成成功
+    const status = String(raw.status ?? '').trim().toLowerCase();
+    if (status) return PUSH_SUCCESS_CODES.has(status);
+    const code = String(raw.code ?? raw.errcode ?? raw.retcode ?? raw.error_code ?? '').trim().toLowerCase();
+    return PUSH_SUCCESS_CODES.has(code);
 }
 
 /**
@@ -239,12 +146,9 @@ async function sendPushooMessage(payload: any = {}): Promise<{ ok: boolean; code
     const secret: string = String(payload.secret || '').trim();
     const token: string = channel === 'webhook' || channel === 'dingtalk'
         ? rawToken
-        : channel === 'qqbot'
-            ? assertRequiredText('QQ 机器人 AppID', rawToken)
-            : assertRequiredText('token', rawToken);
+        : assertRequiredText('token', rawToken);
     const title: string = assertRequiredText('title', payload.title);
     const content: string = assertRequiredText('content', payload.content);
-    const markdown = String(payload.markdown || '').trim();
 
     const options: any = {};
     if (channel === 'webhook') {
@@ -257,12 +161,10 @@ async function sendPushooMessage(payload: any = {}): Promise<{ ok: boolean; code
     if (channel === 'webhook') request.options = options;
 
     const result: any = channel === 'dingtalk'
-        ? await sendDingTalkMessage({ endpoint, token, secret, title, content, markdown })
+        ? await sendDingTalkMessage({ endpoint, token, secret, title, content })
         : channel === 'meow'
             ? await sendMeowMessage({ endpoint, token, title, content })
-            : channel === 'qqbot'
-                ? await sendQQBotMessage({ endpoint, token, secret, title, content, markdown })
-                : await pushoo(channel, request);
+            : await pushoo(channel, request);
 
     const raw: any = (result && typeof result === 'object') ? result : { data: result };
     const hasError = Boolean(raw.error) || raw.ok === false || raw.success === false || raw.status === 'failed';
@@ -270,7 +172,7 @@ async function sendPushooMessage(payload: any = {}): Promise<{ ok: boolean; code
     const accepted = code === 'ok' || code === '0'
         || (code === '200' && ['pushplus', 'pushplushxtrip', 'bark'].includes(channel))
         || (channel === 'wxpusher' && code === '1000');
-    const ok = !hasError && accepted;
+    const ok = !hasError && (accepted || isPushResultSuccess(raw)) && (!raw.status || isPushResultSuccess(raw));
     const message = String(raw.msg || raw.errmsg || raw.message || raw.description || raw.error?.message
         || (ok ? 'ok' : `推送失败（${code}）`));
 
@@ -284,20 +186,9 @@ async function sendPushooMessage(payload: any = {}): Promise<{ ok: boolean; code
 
 function pushChannelError(entry: OfflineReminderChannel, required: boolean): string {
     if (!PUSHOO_CHANNELS.has(entry.channel)) return '不支持的推送渠道';
-    if (entry.channel === 'qqbot') {
-        if (entry.endpoint && !parseQQBotTarget(entry.endpoint)) {
-            return 'QQ 机器人目标格式应为 c2c:OPENID / group:GROUP_OPENID / channel:CHANNEL_ID';
-        }
-        if (required) {
-            if (!entry.token) return 'QQ 机器人需要填写 AppID';
-            if (!entry.secret) return 'QQ 机器人需要填写 AppSecret';
-            if (!parseQQBotTarget(entry.endpoint)) return 'QQ 机器人需要填写推送目标';
-        }
-    }
     if (required && !isPushChannelConfigured(entry)) {
         if (entry.channel === 'webhook') return 'Webhook 渠道需要填写接口地址';
         if (entry.channel === 'dingtalk') return '钉钉渠道需要填写 Webhook 地址';
-        if (entry.channel === 'meow') return 'MeoW 渠道需要填写注册昵称';
         return '当前推送渠道需要填写 Token';
     }
     if (entry.channel === 'dingtalk' && entry.endpoint) {
@@ -312,7 +203,7 @@ function pushChannelError(entry: OfflineReminderChannel, required: boolean): str
 }
 
 async function sendPushChannels(
-    channels: OfflineReminderChannel[], message: { title: string; content: string; markdown?: string }, send = sendPushooMessage,
+    channels: OfflineReminderChannel[], message: { title: string; content: string }, send = sendPushooMessage,
 ) {
     return Promise.all(channels.map(async ({ channel, endpoint, token, secret }) => {
         try {
@@ -329,8 +220,7 @@ module.exports = {
     sendPushChannels,
     buildDingTalkWebhook,
     createDingTalkSign,
+    isPushResultSuccess,
     sendMeowMessage,
-    getQQBotAccessToken,
-    sendQQBotMessage,
     sendPushooMessage,
 };

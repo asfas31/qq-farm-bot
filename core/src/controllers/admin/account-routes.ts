@@ -1,7 +1,7 @@
 import type { Application, Request, Response } from 'express';
 import type { OfflineReminderChannel } from '../../types/config';
 import type { AdminContext } from './context';
-import { normalizePushChannel, parseQQBotTarget, readPushChannels, singlePushChannel } from '../../config/push-channels';
+import { normalizePushChannel, readPushChannels, singlePushChannel } from '../../config/push-channels';
 export {};
 
 /**
@@ -9,15 +9,17 @@ export {};
  */
 
 const store = require('../../models/store');
-const userStore = require('../../models/user-store');
-const { pushChannelError, sendPushChannels, sendPushooMessage } = require('../../services/push');
-const { buildDailyReport, sendDailyReport, sendToOwnerTargets } = require('../../services/daily-report');
-const { deliverRealtimeMessage } = require('../../services/realtime-push');
-const qqbotBind = require('../../services/qqbot-bind');
-const { buildCard } = require('../../services/push-card');
+const { readLedger } = require('../../services/currency-ledger');
+const { readFarmLedger, readRanchLedger } = require('../../services/operation-ledger');
+const { peekCredentialTicket, consumeCredentialTicket } = require('./wx-login-routes');
+const { pushChannelError, sendPushChannels } = require('../../services/push');
 const { addOrUpdateAccount, deleteAccount } = store;
+const { resolveAccountSaveIntent } = require('../../services/account-save-intent');
 const { findAccountByRef } = require('../../services/account-resolver');
 const { updateRuntimeConfig, getRuntimeConfig, getDefaultSystemConfig, getDevicePresets, getTimeZoneOptions } = require('../../config/config');
+const { formatSystemDateTime24 } = require('../../utils/utils');
+const { bindWxCredentialFromCode, peekWxCredentialOpenid } = require('../../services/wx-login/credential-binding');
+const { DEFAULT_WX_KICKOUT_RELOGIN } = require('../../services/wx-login/reconnect-config');
 
 const {
     getAccId,
@@ -25,22 +27,22 @@ const {
     handleApiError,
     getAccountList,
     resolveAccId,
-    scopedAccounts,
-    canAccessAccount,
-    createAdminRequired,
-    isAdmin,
-    getAuth,
 } = require('./middleware');
 
-function mountAccountRoutes(app: Application, ctx: AdminContext): void {
-    const adminRequired = createAdminRequired();
+function publicAccounts(data: any): any {
+    return { ...data, accounts: (data.accounts || []).map((account: any) => {
+        const { loginBuffer, refreshtoken, accesstoken, ...visible } = account;
+        return { ...visible, wxAutoRefreshAvailable: account.wxAutoRefreshAvailable ?? !!(account.wxid && loginBuffer) };
+    }) };
+}
 
-    // API: 账号管理（普通用户只能看到自己名下的账号）
+function mountAccountRoutes(app: Application, ctx: AdminContext): void {
+
+    // API: 账号管理
     app.get('/api/accounts', (req: Request, res: Response) => {
         try {
-            const accounts = scopedAccounts(ctx, req);
             const data = ctx.provider.getAccounts();
-            res.json({ ok: true, data: { ...data, accounts } });
+            res.json({ ok: true, data: data?.accounts ? publicAccounts(data) : data });
         } catch (e: any) {
             handleApiError(res, e);
         }
@@ -54,9 +56,6 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             const accountList = getAccountList(ctx);
             const target = findAccountByRef(accountList, rawRef);
             if (!target || !target.id) {
-                return res.status(404).json({ ok: false, error: 'Account not found' });
-            }
-            if (!canAccessAccount(ctx, req, target.id)) {
                 return res.status(404).json({ ok: false, error: 'Account not found' });
             }
 
@@ -73,7 +72,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             if (ctx.provider && ctx.provider.addAccountLog) {
                 ctx.provider.addAccountLog('update', `更新账号备注: ${remark}`, accountId, remark);
             }
-            res.json({ ok: true, data });
+            res.json({ ok: true, data: data?.accounts ? publicAccounts(data) : data });
         } catch (e: any) {
             handleApiError(res, e);
         }
@@ -87,32 +86,57 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             if (!requestedName) {
                 return res.status(400).json({ ok: false, error: '账号备注不能为空' });
             }
-            const visibleAccounts = scopedAccounts(ctx, req);
-            const remarkMatchedAccount = !body.id && requestedName
-                ? visibleAccounts.find((account: any) => String(account.name || '').trim() === requestedName)
-                : null;
-            const isRemarkRelogin = !!remarkMatchedAccount;
-            const updateRef = body.id || (remarkMatchedAccount && remarkMatchedAccount.id) || '';
-            const isUpdate = !!updateRef;
-
-            if (isUpdate && !canAccessAccount(ctx, req, updateRef)) {
-                return res.status(404).json({ ok: false, error: 'Account not found' });
-            }
+            const visibleAccounts = getAccountList(ctx);
+            // 备注名可重复，不能当作账号身份键；重新登录只认显式 id 或平台内的稳定身份。
+            // 微信扫码的 openid 从后端交接凭据读取（前端拿不到长凭据），QQ 有 uin/gid 时同样参与判重。
+            const ticketCredentials = body.wxCredentialTicket ? peekCredentialTicket(String(body.wxCredentialTicket), String(body.code || '')) : null;
+            const credentialOpenid = String(ticketCredentials?.wxid || peekWxCredentialOpenid(body.code) || '').trim();
+            const identityOf = (account: any) => {
+                const id = String((account && account.id) || '');
+                let openid = String((account && (account.openid || account.wxid)) || '').trim();
+                if (!openid && id) {
+                    try {
+                        const { wxCredentialStore } = require('../../services/wx-login/credential-store');
+                        openid = String(wxCredentialStore.get(id)?.openid || '').trim();
+                    } catch { openid = ''; }
+                }
+                return {
+                    platform: account && account.platform,
+                    gid: account && account.gid,
+                    openid,
+                    uin: (account && (account.uin || account.qq)) || '',
+                };
+            };
+            const saveIntent = resolveAccountSaveIntent({
+                requestedId: body.id,
+                requestedName,
+                accounts: visibleAccounts,
+                identity: {
+                    platform: body.platform,
+                    gid: body.gid,
+                    openid: credentialOpenid || body.openid || body.wxid,
+                    uin: body.uin,
+                    qq: body.qq,
+                },
+                identityOf,
+            });
+            const updateRef = saveIntent.updateId;
+            const isUpdate = saveIntent.isUpdate;
 
             const resolvedUpdateId = isUpdate ? resolveAccId(ctx, updateRef) : '';
-            const auth = (req as any).auth;
-            const ownerId = isUpdate
-                ? undefined
-                : (auth && auth.role === 'admin'
-                    ? String(rawBody.ownerId || 'admin')
-                    : String(auth?.userId || ''));
-            // 管理员代建账号时可指定归属用户，但必须是已存在的用户，避免写进野指针。
-            if (!isUpdate && ownerId && ownerId !== 'admin' && !userStore.findById(ownerId)) {
-                return res.status(400).json({ ok: false, error: '目标用户不存在' });
+            const payload: any = isUpdate ? { ...body, id: resolvedUpdateId || String(updateRef) } : { ...body };
+            const existingAccount = isUpdate
+                ? (ctx.provider.getAccounts().accounts || []).find((item: any) => String(item && item.id) === String(payload.id)) || null
+                : null;
+            if (saveIntent.match === 'identity') {
+                // 同一游戏账号重新登录：保留用户自己起的备注，只更新凭据与身份字段。
+                if (existingAccount && existingAccount.name) payload.name = existingAccount.name;
+                if (saveIntent.identity.openid) payload.openid = saveIntent.identity.openid;
+                if (saveIntent.identity.gid) payload.gid = saveIntent.identity.gid;
+            } else if (!isUpdate && saveIntent.identity.openid) {
+                // 新建微信账号时把 openid 落库，下次扫码才能按身份判重而不是靠备注名。
+                payload.openid = saveIntent.identity.openid;
             }
-            const payload = isUpdate
-                ? { ...body, id: resolvedUpdateId || String(updateRef) }
-                : { ...body, ownerId };
             let wasRunning = false;
             if (isUpdate && ctx.provider.isAccountRunning) {
                 wasRunning = ctx.provider.isAccountRunning(payload.id);
@@ -120,81 +144,87 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
 
             // 检查是否仅修改了备注信息
             let onlyRemarkChanged = false;
-            if (isUpdate) {
-                const oldAccounts = ctx.provider.getAccounts();
-                const oldAccount = oldAccounts.accounts.find((a: any) => a.id === payload.id);
-                if (oldAccount && !canAccessAccount(ctx, req, oldAccount.id)) {
-                    return res.status(404).json({ ok: false, error: 'Account not found' });
-                }
-                if (oldAccount) {
-                    // 检查 payload 中是否只包含 id 和 name 字段
-                    const payloadKeys = Object.keys(payload);
-                    const onlyIdAndName = payloadKeys.length === 2 && payloadKeys.includes('id') && payloadKeys.includes('name');
-                    if (onlyIdAndName) {
-                        onlyRemarkChanged = true;
-                    }
+            if (isUpdate && existingAccount) {
+                // 检查 payload 中是否只包含 id 和 name 字段
+                const payloadKeys = Object.keys(payload);
+                const onlyIdAndName = payloadKeys.length === 2 && payloadKeys.includes('id') && payloadKeys.includes('name');
+                if (onlyIdAndName) {
+                    onlyRemarkChanged = true;
                 }
             }
 
+            const ticket = String(body.wxCredentialTicket || '');
+            // Credential fields are accepted only from this server's scan flow.
+            for (const key of ['wxid', 'loginBuffer', 'refreshtoken', 'accesstoken']) delete payload[key];
+            if (ticket) {
+                if (payload.platform !== 'wx') return res.status(400).json({ ok: false, error: '微信凭证只能绑定微信账号' });
+                Object.assign(payload, peekCredentialTicket(ticket, String(payload.code || '')));
+            }
+            const knownIds = new Set((store.getAccounts().accounts || []).map((entry: any) => String(entry.id)));
             const data = addOrUpdateAccount(payload);
-            // 普通用户新建账号时套用「我的默认策略」，与超级管理员的默认策略互不干扰。
-            if (!isUpdate && auth && auth.role === 'user' && ownerId) {
-                const newId = String((data.accounts.at(-1) || {}).id || '');
-                if (newId && userStore.getDefaultStrategy) {
-                    const defaults = userStore.getDefaultStrategy(ownerId);
-                    const { applyConfigSnapshot } = require('../../models/store/account-config');
-                    applyConfigSnapshot({
-                        plantingStrategy: defaults.plantingStrategy,
-                        automation: defaults.automation,
-                    }, { accountId: newId });
-                }
-            }
-            // 微信扫码产生的长凭据只在后端交接（前端拿到的只有一次性 Code）；
-            // 绑定成功后该账号支持被踢自动连回，失败不阻断添加账号。
-            const savedAccountId = isUpdate ? String(payload.id) : String((data.accounts.at(-1) || {}).id || '');
-            let wxAutoReconnectReady = false;
-            if (savedAccountId && typeof payload.code === 'string' && payload.code) {
-                try {
-                    const { bindWxCredentialFromCode } = require('../../services/wx-login/credential-binding');
-                    const credentialStatus = bindWxCredentialFromCode(savedAccountId, payload.code, payload);
-                    if (credentialStatus && typeof (ctx.provider as any).onWxCredentialBound === 'function') {
-                        (ctx.provider as any).onWxCredentialBound(savedAccountId, credentialStatus);
-                        wxAutoReconnectReady = true;
-                        if (ctx.provider.addAccountLog) {
-                            ctx.provider.addAccountLog('wx_credential_bound', `账号 ${payload.name || savedAccountId} 已启用微信被踢自动连回`, savedAccountId, payload.name || '');
-                        }
-                    }
-                }
-                catch (e: any) {
-                    if (ctx.provider.addAccountLog) {
-                        ctx.provider.addAccountLog('wx_credential_bind_failed', `微信自动连回凭据保存失败，请重新扫码: ${e?.message || String(e)}`, savedAccountId, payload.name || '');
-                    }
-                }
-            }
+            if (ticket) consumeCredentialTicket(ticket);
+            const createdAccount = (data.accounts || []).find((entry: any) => !knownIds.has(String(entry.id))) || null;
+            const savedAccountId = isUpdate ? String(payload.id) : String((createdAccount || data.accounts.at(-1) || {}).id || '');
+            const accountName = payload.name || '';
             if (ctx.provider.addAccountLog) {
-                const accountId = isUpdate ? String(payload.id) : String((data.accounts.at(-1) || {}).id || '');
-                const accountName = payload.name || '';
                 ctx.provider.addAccountLog(
                     isUpdate ? 'update' : 'add',
-                    isRemarkRelogin
-                        ? `通过备注重新登录账号: ${accountName || accountId}`
-                        : isUpdate ? `更新账号: ${accountName || accountId}` : `添加账号: ${accountName || accountId}`,
-                    accountId,
+                    isUpdate
+                        ? saveIntent.match === 'identity'
+                            ? `重新登录账号（游戏身份匹配）: ${accountName || savedAccountId}`
+                            : `更新账号: ${accountName || savedAccountId}`
+                        : saveIntent.duplicateName
+                            ? `添加账号（存在同名备注，已创建新账号）: ${accountName || savedAccountId}`
+                            : `添加账号: ${accountName || savedAccountId}`,
+                    savedAccountId,
                     accountName
                 );
             }
-            // 如果是新增，自动启动
-            if (!isUpdate) {
-                const newAcc = data.accounts.at(-1);
-                if (newAcc) await ctx.provider.startAccount(newAcc.id);
-            } else if (isRemarkRelogin) {
-                // Adding with an existing remark is a relogin operation, including for stopped accounts.
-                await ctx.provider.restartAccount(payload.id);
-            } else if (wasRunning && !onlyRemarkChanged) {
-                // 如果是更新，且之前在运行，且不是仅修改备注，则重启
-                await ctx.provider.restartAccount(payload.id);
+            // 账号已落盘，凭据绑定和自动启动都属于附加动作；它们失败不能让整个请求失败，
+            // 否则前端重试会重复建号，且一次性 Code 的交接凭据已被消费。
+            const reportFailure = (action: string, error: any) => {
+                if (ctx.provider.addAccountLog) {
+                    ctx.provider.addAccountLog(action, String(error?.message || error), savedAccountId, accountName);
+                }
+            };
+            // 微信扫码产生的长凭据只在后端交接；前端拿到的仍只有一次性 Code。
+            let credentialStatus: any = null;
+            try {
+                credentialStatus = bindWxCredentialFromCode(savedAccountId, payload.code, payload);
+                if (credentialStatus && typeof ctx.provider.onWxCredentialBound === 'function') {
+                    ctx.provider.onWxCredentialBound(savedAccountId, credentialStatus);
+                    if (ctx.provider.addAccountLog) {
+                        ctx.provider.addAccountLog('wx_credential_bound', `账号 ${accountName || savedAccountId} 已启用微信被踢自动连回`, savedAccountId, accountName);
+                    }
+                }
+            } catch (e: any) {
+                reportFailure('wx_credential_bind_failed', new Error(`微信自动连回凭据保存失败，请重新扫码: ${e?.message || String(e)}`));
             }
-            res.json({ ok: true, data, wxAutoReconnectReady });
+            // 如果是新增，自动启动；身份命中已有账号时视作用户重新登录，未运行则拉起。
+            try {
+                if (!isUpdate) {
+                    const newAcc = createdAccount || data.accounts.at(-1);
+                    // 扫码刚拿到的 Code 是全新的，无需再换一次。
+                    if (newAcc) await ctx.provider.startAccount(newAcc.id, true);
+                } else if (wasRunning && !onlyRemarkChanged) {
+                    // 如果是更新，且之前在运行，且不是仅修改备注，则重启
+                    await ctx.provider.restartAccount(payload.id, !!payload.code);
+                } else if (!wasRunning && saveIntent.match === 'identity') {
+                    await ctx.provider.startAccount(payload.id, true);
+                }
+            } catch (e: any) {
+                reportFailure('start_failed', new Error(`账号自动启动/重启失败，请手动启动: ${e?.message || String(e)}`));
+            }
+            res.json({
+                ok: true,
+                data: data?.accounts ? publicAccounts(data) : data,
+                duplicateName: saveIntent.duplicateName,
+                // 前端据此提示「这是同一游戏账号，已更新凭据」，不再依赖备注名判断。
+                match: saveIntent.match,
+                relogin: saveIntent.match === 'identity',
+                matchedAccountId: saveIntent.match === 'identity' ? savedAccountId : '',
+                wxAutoReconnectReady: !!credentialStatus || !!(payload.wxid && payload.loginBuffer),
+            });
         } catch (e: any) {
             handleApiError(res, e);
         }
@@ -203,9 +233,6 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
     app.delete('/api/accounts/:id', async (req: Request, res: Response) => {
         try {
             const resolvedId = resolveAccId(ctx, req.params.id) || String(req.params.id || '');
-            if (!canAccessAccount(ctx, req, req.params.id)) {
-                return res.status(404).json({ ok: false, error: 'Account not found' });
-            }
 
             const before = ctx.provider.getAccounts();
             const target = findAccountByRef(before.accounts || [], req.params.id);
@@ -214,7 +241,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             if (ctx.provider.addAccountLog) {
                 ctx.provider.addAccountLog('delete', `删除账号: ${(target && target.name) || req.params.id}`, resolvedId, target ? target.name : '');
             }
-            res.json({ ok: true, data });
+            res.json({ ok: true, data: data?.accounts ? publicAccounts(data) : data });
         } catch (e: any) {
             handleApiError(res, e);
         }
@@ -226,10 +253,6 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             const limit = Number.parseInt(req.query.limit as string) || 100;
             let list: any[] = ctx.provider.getAccountLogs ? ctx.provider.getAccountLogs(limit) : [];
             if (!Array.isArray(list)) list = [];
-            if (!isAdmin(req)) {
-                const owned = new Set(getAccountIds(ctx, req));
-                list = list.filter((entry: any) => owned.has(String(entry?.accountId || '')));
-            }
 
             // 与当前 web 前端保持一致：直接返回数组
             res.json(list);
@@ -242,12 +265,9 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
     app.get('/api/logs', (req: Request, res: Response) => {
         const queryAccountIdRaw = (req.query.accountId || '').toString().trim();
         const id = queryAccountIdRaw ? (queryAccountIdRaw === 'all' ? '' : resolveAccId(ctx, queryAccountIdRaw)) : getAccId(ctx, req);
-        if (id && !canAccessAccount(ctx, req, id)) {
-            return res.status(403).json({ ok: false, error: '无权访问该账号' });
-        }
         // 如果没有指定账号ID，获取所有账号的日志
         if (!id) {
-            const accountIds = getAccountIds(ctx, req);
+            const accountIds = getAccountIds(ctx);
             const allLogs: any[] = [];
             const options = {
                 limit: Number.parseInt(req.query.limit as string) || 100,
@@ -311,7 +331,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
                 });
             }
 
-            res.json({ ok: true, data });
+            res.json({ ok: true, data: data?.accounts ? publicAccounts(data) : data });
         } catch (e: any) {
             handleApiError(res, e);
         }
@@ -354,20 +374,6 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
         }
     });
 
-    // API: 为当前账号重新生成独立设备信息
-    app.post('/api/settings/device-randomize', async (req: Request, res: Response) => {
-        const id = getAccId(ctx, req);
-        if (!id) return res.status(400).json({ ok: false, error: 'Missing x-account-id' });
-        try {
-            const { generateRandomDeviceInfo } = require('../../config/config');
-            const deviceInfo = generateRandomDeviceInfo(id);
-            const data = await ctx.provider.saveSettings(id, { deviceInfo });
-            res.json({ ok: true, data: { deviceInfo, saved: !!(data && data.saved) } });
-        } catch (e: any) {
-            handleApiError(res, e);
-        }
-    });
-
     function channelListError(entries: unknown): string {
         if (!Array.isArray(entries)) return '推送渠道列表格式无效';
         const seen = new Set<string>();
@@ -382,69 +388,13 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
         return '';
     }
 
-    app.post('/api/settings/offline-reminder', adminRequired, (req: Request, res: Response) => {
+    app.post('/api/settings/offline-reminder', (req: Request, res: Response) => {
         try {
             const body = req.body || {};
             if (Object.hasOwn(body, 'notificationTypes')) {
                 const types = body.notificationTypes;
                 if (!types || typeof types !== 'object' || Array.isArray(types) || Object.values(types).some(value => typeof value !== 'boolean')) {
                     return res.status(400).json({ ok: false, error: '通知类型的开关值无效' });
-                }
-            }
-            if (Object.hasOwn(body, 'dailyReport')) {
-                const daily = body.dailyReport;
-                if (!daily || typeof daily !== 'object' || Array.isArray(daily) || typeof daily.enabled !== 'boolean') {
-                    return res.status(400).json({ ok: false, error: '定时报表配置格式无效' });
-                }
-                const ranges: Array<[string, number, number]> = [
-                    ['hour', 0, 23], ['minute', 0, 59], ['maxAccounts', 1, 30],
-                ];
-                for (const [key, min, max] of ranges) {
-                    if (daily[key] === undefined) continue;
-                    const value = Number(daily[key]);
-                    if (!Number.isInteger(value) || value < min || value > max) {
-                        return res.status(400).json({ ok: false, error: `定时报表的 ${key} 需在 ${min}-${max} 之间` });
-                    }
-                }
-            }
-            if (Object.hasOwn(body, 'realtimePush')) {
-                const realtime = body.realtimePush;
-                if (!realtime || typeof realtime !== 'object' || Array.isArray(realtime)
-                    || typeof realtime.enabled !== 'boolean' || typeof realtime.markdown !== 'boolean') {
-                    return res.status(400).json({ ok: false, error: '实时推送配置格式无效' });
-                }
-                const ranges: Array<[string, number, number]> = [
-                    ['windowSec', 5, 600], ['minIntervalSec', 10, 3600], ['dailyLimit', 1, 1000],
-                ];
-                for (const [key, min, max] of ranges) {
-                    if (realtime[key] === undefined) continue;
-                    const value = Number(realtime[key]);
-                    if (!Number.isInteger(value) || value < min || value > max) {
-                        return res.status(400).json({ ok: false, error: `实时推送的 ${key} 需在 ${min}-${max} 之间` });
-                    }
-                }
-            }
-            if (Object.hasOwn(body, 'pushTargets')) {
-                const list = body.pushTargets;
-                if (!Array.isArray(list)) {
-                    return res.status(400).json({ ok: false, error: '推送账号列表格式无效' });
-                }
-                const seen = new Set<string>();
-                for (const target of list) {
-                    if (!target || typeof target !== 'object' || typeof target.enabled !== 'boolean') {
-                        return res.status(400).json({ ok: false, error: '推送账号配置格式无效' });
-                    }
-                    const id = String((target as any).id || '').trim();
-                    if (!id || seen.has(id)) {
-                        return res.status(400).json({ ok: false, error: '推送账号 id 缺失或重复' });
-                    }
-                    seen.add(id);
-                    if (!String((target as any).ownerId || '').trim()) {
-                        return res.status(400).json({ ok: false, error: '推送账号需要选择归属用户' });
-                    }
-                    if (!parseQQBotTarget((target as any).endpoint)) {
-                        return res.status(400).json({ ok: false, error: `推送账号「${String((target as any).label || id)}」目标格式无效` });
-                    }
                 }
             }
             let error = '';
@@ -469,7 +419,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
     });
 
     // 指定渠道时只测试该渠道，草稿参数不写入配置。
-    app.post('/api/settings/offline-reminder/test', adminRequired, async (req: Request, res: Response) => {
+    app.post('/api/settings/offline-reminder/test', async (req: Request, res: Response) => {
         try {
             const body = req.body || {};
             const saved = store.getOfflineReminder();
@@ -491,119 +441,18 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
 
             const title = String(body.title ?? saved.title ?? '').trim() || '账号下线提醒';
             const msg = String(body.msg ?? saved.msg ?? '').trim() || '账号下线';
-            const card = buildCard({ title: `${title}（测试）`, content: `${msg}\n这是一条通知测试消息`, type: 'test' });
-            const results = await sendPushChannels(targets, card);
+            const ts = formatSystemDateTime24();
+            const results = await sendPushChannels(targets, { title: `${title}（测试）`, content: `${msg}\n\n这是一条通知测试消息。\n时间: ${ts}` });
             if (single) {
                 const [result] = results;
                 return result.ok
-                    ? res.json({ ok: true, data: result, message: result.msg, preview: card })
+                    ? res.json({ ok: true, data: result, message: result.msg })
                     : res.status(400).json({ ok: false, error: result.msg, data: result });
             }
             const data = results.map(({ channel, ok, msg }) => ({ channel, ok, msg }));
             const sent = data.filter(result => result.ok).length;
             if (!sent) return res.status(400).json({ ok: false, error: data.map(r => `${r.channel}: ${r.msg}`).join('；'), data });
-            return res.json({ ok: true, message: `测试完成，${sent}/${data.length} 个渠道成功`, data, preview: card });
-        } catch (e: any) {
-            handleApiError(res, e);
-        }
-    });
-
-    /** 定时统计报表：按当前账号数据即时生成一份并推送，草稿不写入配置。 */
-    app.post('/api/settings/report/test', async (req: Request, res: Response) => {
-        try {
-            const body = (req.body && typeof req.body === 'object') ? req.body : {};
-            const auth = getAuth(req);
-            const requested = body.ownerId === undefined || body.ownerId === ''
-                ? 'admin'
-                : String(body.ownerId) === 'all'
-                    ? undefined
-                    : String(body.ownerId);
-            // 普通用户只能看自己名下的报表，不能通过参数指定别人的归属。
-            const ownerIdValue = auth && auth.role === 'user' ? auth.userId : requested;
-            const preview = buildDailyReport(ctx.provider, store, body.maxAccounts, ownerIdValue);
-            const results = await sendDailyReport({
-                provider: ctx.provider,
-                store,
-                sendPushooMessage,
-                maxAccounts: body.maxAccounts,
-                ownerId: ownerIdValue,
-            }, true);
-            if (!results.length) {
-                return res.status(400).json({ ok: false, error: '请先配置并启用至少一个推送渠道', data: { preview } });
-            }
-            const data = results.map(({ channel, ok, msg }) => ({ channel, ok, msg }));
-            const sent = data.filter(result => result.ok).length;
-            if (!sent) {
-                return res.status(400).json({ ok: false, error: data.map(r => `${r.channel}: ${r.msg}`).join('；'), data, preview });
-            }
-            return res.json({ ok: true, message: `测试完成，${sent}/${data.length} 个渠道成功`, data, preview });
-        } catch (e: any) {
-            handleApiError(res, e);
-        }
-    });
-
-    /** 实时推送卡片测试：发一张示例卡片到指定归属用户的推送账号。 */
-    app.post('/api/settings/realtime-push/test', async (req: Request, res: Response) => {
-        try {
-            const body = (req.body && typeof req.body === 'object') ? req.body : {};
-            const auth = getAuth(req);
-            const requested = body.ownerId === undefined || body.ownerId === '' || body.ownerId === 'all'
-                ? 'admin'
-                : String(body.ownerId);
-            const ownerId = auth && auth.role === 'user' ? auth.userId : requested;
-            const now = new Date();
-            const pad = (n: number) => String(n).padStart(2, '0');
-            const time = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
-            const cfg = store.getOfflineReminder();
-            const markdown = ownerId !== 'admin' && userStore.getPushSettings
-                ? userStore.getPushSettings(ownerId).realtimePush.markdown
-                : cfg?.realtimePush?.markdown !== false;
-            const message = {
-                title: '🌱 农场实时动态',
-                content: `🌱 农场实时动态（测试）\n管理员 · ${time}\n\n本次操作：🌾 收获 12　🌱 播种 3　💰 出售 2\n今日第 1/120 条`,
-                markdown: markdown
-                    ? `## 🌱 农场实时动态\n**测试卡片** · ${time}\n\n> 🌾 收获 12 ｜ 🌱 播种 3 ｜ 💰 出售 2\n\n*这是一条实时推送测试消息*`
-                    : '',
-            };
-            const results = await deliverRealtimeMessage({ store, ownerId, message, sendPushooMessage });
-            if (!results.length) {
-                return res.status(400).json({ ok: false, error: '请先配置并启用该用户的推送账号' });
-            }
-            const data = results.map(({ channel, ok, msg, label }) => ({ channel, ok, msg, label }));
-            const sent = data.filter(result => result.ok).length;
-            if (!sent) {
-                return res.status(400).json({ ok: false, error: data.map(r => `${r.label || r.channel}: ${r.msg}`).join('；'), data });
-            }
-            return res.json({ ok: true, message: `测试完成，${sent}/${data.length} 个渠道成功`, data, preview: message });
-        } catch (e: any) {
-            handleApiError(res, e);
-        }
-    });
-
-    /** QQ 机器人扫码绑定：用官方 connector 直接拿 AppID / AppSecret / 扫码者 OpenID。 */
-    app.post('/api/settings/qqbot/qr/start', async (req: Request, res: Response) => {
-        try {
-            const key = String(getAuth(req)?.userId || 'admin');
-            res.json({ ok: true, data: await qqbotBind.start(key) });
-        } catch (e: any) {
-            handleApiError(res, e);
-        }
-    });
-
-    app.get('/api/settings/qqbot/qr/state', (req: Request, res: Response) => {
-        try {
-            const key = String(getAuth(req)?.userId || 'admin');
-            res.json({ ok: true, data: qqbotBind.snapshot(key) });
-        } catch (e: any) {
-            handleApiError(res, e);
-        }
-    });
-
-    app.post('/api/settings/qqbot/qr/cancel', (req: Request, res: Response) => {
-        try {
-            const key = String(getAuth(req)?.userId || 'admin');
-            qqbotBind.cancel(key);
-            res.json({ ok: true });
+            return res.json({ ok: true, message: `测试完成，${sent}/${data.length} 个渠道成功`, data });
         } catch (e: any) {
             handleApiError(res, e);
         }
@@ -618,8 +467,13 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             const strategy = id ? store.getPlantingStrategy(id) : null;
             const preferredSeed = id ? store.getPreferredSeed(id) : null;
             const friendQuietHours = id ? store.getFriendQuietHours(id) : null;
+            const accountConfig = store.getConfigSnapshot(id);
+            const autoCodeRefresh = accountConfig.autoCodeRefresh;
+            const emailClaimHour = accountConfig.emailClaimHour;
             const automation = id ? store.getAutomation(id) : {};
             const stealDelaySeconds = id && (typeof store.getStealDelaySeconds === 'function') ? store.getStealDelaySeconds(id) : 0;
+            const stealBlacklist = id && (typeof store.getStealBlacklist === 'function') ? store.getStealBlacklist(id) : [];
+            const stealMatureDelayMinutes = id && (typeof store.getStealMatureDelayMinutes === 'function') ? store.getStealMatureDelayMinutes(id) : 0;
             const plantOrderRandom = id && (typeof store.getPlantOrderRandom === 'function') ? store.getPlantOrderRandom(id) : false;
             const plantDelaySeconds = id && (typeof store.getPlantDelaySeconds === 'function') ? store.getPlantDelaySeconds(id) : 0;
             const fertilizerBuyOrganicCount = id && (typeof store.getFertilizerBuyOrganicCount === 'function') ? store.getFertilizerBuyOrganicCount(id) : 0;
@@ -637,43 +491,23 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             const autoAcceptHarvestStealHarvest = id && (typeof store.getAutoAcceptHarvestStealHarvest === 'function') ? store.getAutoAcceptHarvestStealHarvest(id) : 8;
             const autoAcceptHarvestStealSteal = id && (typeof store.getAutoAcceptHarvestStealSteal === 'function') ? store.getAutoAcceptHarvestStealSteal(id) : 1;
             const ui = store.getUI();
-            const offlineReminder = store.getOfflineReminder();
-            res.json({ ok: true, data: { intervals, strategy, preferredSeed, friendQuietHours, automation, stealDelaySeconds, plantOrderRandom, plantDelaySeconds, fertilizerBuyOrganicCount, fertilizerBuyOrganicThresholdHours, fertilizerBuyNormalCount, fertilizerBuyNormalThresholdHours, fertilizerBuyCheckIntervalMinutes, bagSeedPriority, bagSeedMultiLandReservationEnabled, bagSeedLandTypes, bagSeedFallbackStrategy, autoAcceptFriendMinLevel, autoAcceptRequireOwnLevel, autoAcceptHarvestStealEnabled, autoAcceptHarvestStealHarvest, autoAcceptHarvestStealSteal, ui, offlineReminder } });
+            const offlineReminder = store.getOfflineReminder
+                ? store.getOfflineReminder()
+                : { channel: 'webhook', endpoint: '', token: '', secret: '', title: '账号下线提醒', msg: '账号下线', offlineDeleteSec: 0 };
+            res.json({ ok: true, data: { ...accountConfig, intervals, strategy, preferredSeed, friendQuietHours, automation, autoCodeRefresh, emailClaimHour, stealDelaySeconds, stealBlacklist, stealMatureDelayMinutes, plantOrderRandom, plantDelaySeconds, fertilizerBuyOrganicCount, fertilizerBuyOrganicThresholdHours, fertilizerBuyNormalCount, fertilizerBuyNormalThresholdHours, fertilizerBuyCheckIntervalMinutes, bagSeedPriority, bagSeedMultiLandReservationEnabled, bagSeedLandTypes, bagSeedFallbackStrategy, autoAcceptFriendMinLevel, autoAcceptRequireOwnLevel, autoAcceptHarvestStealEnabled, autoAcceptHarvestStealHarvest, autoAcceptHarvestStealSteal, ui, offlineReminder } });
         } catch (e: any) {
             handleApiError(res, e);
         }
     });
 
     // API: 获取默认配置
-    app.get('/api/settings/default', adminRequired, (_req: Request, res: Response) => {
+    app.get('/api/settings/default', (_req: Request, res: Response) => {
         try {
             const defaultConfig = store.getDefaultAccountConfig ? store.getDefaultAccountConfig() : null;
             if (!defaultConfig) {
                 return res.status(500).json({ ok: false, error: '无法获取默认配置' });
             }
             res.json({ ok: true, data: defaultConfig });
-        } catch (e: any) {
-            handleApiError(res, e);
-        }
-    });
-
-    // API: 保存默认配置（新账号初始化时使用）
-    app.post('/api/settings/default', adminRequired, (req: Request, res: Response) => {
-        try {
-            const body = (req.body && typeof req.body === 'object') ? req.body : {};
-            const snapshot: Record<string, any> = {};
-            if (body.plantingStrategy !== undefined) snapshot.plantingStrategy = body.plantingStrategy;
-            const defaultConfig = store.getDefaultAccountConfig();
-            const automation: Record<string, any> = {};
-            const sourceAutomation = (body.automation && typeof body.automation === 'object') ? body.automation : {};
-            // 自动控制项整体纳入默认方案：所有已存在的自动化开关/阈值都可随默认方案下发。
-            for (const key of Object.keys(defaultConfig.automation || {})) {
-                if (sourceAutomation[key] !== undefined) automation[key] = sourceAutomation[key];
-            }
-            if (Object.keys(automation).length) snapshot.automation = automation;
-            if (body.deviceInfo && typeof body.deviceInfo === 'object') snapshot.deviceInfo = body.deviceInfo;
-            const updated = store.applyConfigSnapshot(snapshot, {});
-            res.json({ ok: true, data: updated });
         } catch (e: any) {
             handleApiError(res, e);
         }
@@ -687,7 +521,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
         }
     });
 
-    app.get('/api/settings/system-config', adminRequired, (_req: Request, res: Response) => {
+    app.get('/api/settings/system-config', (_req: Request, res: Response) => {
         try {
             res.json({
                 ok: true,
@@ -698,7 +532,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
                     timeZones: getTimeZoneOptions(),
                     loginSettings: store.getLoginSettings
                         ? store.getLoginSettings()
-                        : { wechatQrLogin: true, qqQrLogin: false, napCatEndpoint: '', napCatSignature: '', qqCaptureEnabled: false, qqCaptureApiUrl: '' },
+                        : { wechatQrLogin: true, qqQrLogin: false, napCatEndpoint: '', napCatSignature: '' },
                 },
             });
         } catch (e: any) {
@@ -706,29 +540,18 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
         }
     });
 
-    app.get('/api/settings/login-config', (req: Request, res: Response) => {
+    app.get('/api/settings/login-config', (_req: Request, res: Response) => {
         try {
             const loginSettings = store.getLoginSettings
                 ? store.getLoginSettings()
                 : { wechatQrLogin: true, qqQrLogin: false, napCatEndpoint: '', napCatSignature: '' };
-            // 接口地址与签名是服务端凭据，普通用户只需要知道开关状态。
-            if (!isAdmin(req)) {
-                return res.json({
-                    ok: true,
-                    data: {
-                        wechatQrLogin: loginSettings.wechatQrLogin !== false,
-                        qqQrLogin: loginSettings.qqQrLogin === true,
-                        qqCaptureEnabled: loginSettings.qqCaptureEnabled === true,
-                    },
-                });
-            }
             res.json({ ok: true, data: loginSettings });
         } catch (e: any) {
             handleApiError(res, e);
         }
     });
 
-    app.post('/api/settings/login-config', adminRequired, (req: Request, res: Response) => {
+    app.post('/api/settings/login-config', (req: Request, res: Response) => {
         try {
             const body = (req.body && typeof req.body === 'object') ? req.body : {};
             const loginSettings = store.setLoginSettings
@@ -737,13 +560,6 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
                     qqQrLogin: body.qqQrLogin,
                     napCatEndpoint: body.napCatEndpoint,
                     napCatSignature: body.napCatSignature,
-                    qqCaptureEnabled: body.qqCaptureEnabled,
-                    qqCaptureApiUrl: body.qqCaptureApiUrl,
-                    announcementEnabled: body.announcementEnabled,
-                    announcementContent: body.announcementContent,
-                    qqGroupEnabled: body.qqGroupEnabled,
-                    qqGroup: body.qqGroup,
-                    qqGroupLink: body.qqGroupLink,
                 })
                 : { wechatQrLogin: true, qqQrLogin: false, napCatEndpoint: '', napCatSignature: '' };
             res.json({ ok: true, data: loginSettings });
@@ -752,32 +568,26 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
         }
     });
 
-    // API: 登录页公共配置（无需登录，供 Login 页展示公告弹窗与加群入口）
-    app.get('/api/login-page-config', (_req: Request, res: Response) => {
+    app.get('/api/settings/wx-reconnect/status', (req: Request, res: Response) => {
         try {
-            const loginSettings = store.getLoginSettings
-                ? store.getLoginSettings()
-                : { wechatQrLogin: true, qqQrLogin: false, napCatEndpoint: '', napCatSignature: '' };
-            // 公告与加群配置对未登录访客可见，NapCat / 抓包凭据不对外暴露。
-            res.json({
-                ok: true,
-                data: {
-                    wechatQrLogin: loginSettings.wechatQrLogin !== false,
-                    qqQrLogin: loginSettings.qqQrLogin === true,
-                    qqCaptureEnabled: loginSettings.qqCaptureEnabled === true,
-                    announcementEnabled: loginSettings.announcementEnabled === true,
-                    announcementContent: String(loginSettings.announcementContent || ''),
-                    qqGroupEnabled: loginSettings.qqGroupEnabled === true,
-                    qqGroup: String(loginSettings.qqGroup || ''),
-                    qqGroupLink: String(loginSettings.qqGroupLink || ''),
-                },
-            });
+            const accountId = getAccId(ctx, req);
+            const status = typeof ctx.provider.getWxRecoveryStatus === 'function'
+                ? ctx.provider.getWxRecoveryStatus(accountId)
+                : null;
+            res.json({ ok: true, data: status || {
+                enabled: false, bound: false, blocked: false, credentialReady: false,
+                pending: false, nextRunAt: 0, attempts: 0, failures: 0, expiresAt: 0,
+                lastSuccessAt: 0, provider: '', autoReconnect: false,
+                delayMinutes: DEFAULT_WX_KICKOUT_RELOGIN.delayMinutes,
+                dailyLimit: DEFAULT_WX_KICKOUT_RELOGIN.dailyLimit,
+                validUntil: DEFAULT_WX_KICKOUT_RELOGIN.validUntil,
+            } });
         } catch (e: any) {
             handleApiError(res, e);
         }
     });
 
-    app.post('/api/settings/system-config', adminRequired, (req: Request, res: Response) => {
+    app.post('/api/settings/system-config', (req: Request, res: Response) => {
         try {
             const { serverUrl, clientVersion, wxClientVersion, platform, os, timeZone, deviceInfo } = req.body || {};
             const saved = store.setSystemConfig({ serverUrl, clientVersion, wxClientVersion, platform, os, timeZone, deviceInfo });
@@ -792,7 +602,7 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
         }
     });
 
-    app.post('/api/settings/system-config/reset', adminRequired, (_req: Request, res: Response) => {
+    app.post('/api/settings/system-config/reset', (_req: Request, res: Response) => {
         try {
             const saved = getDefaultSystemConfig();
             store.setSystemConfig(saved);
@@ -802,6 +612,44 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             }
             // Keep live sessions intact. A new login must use a fresh one-time Code.
             res.json({ ok: true, data: { saved, current: getRuntimeConfig() } });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+    // API: 货币流水（worker 写入磁盘，主进程直接读文件，账号未运行时也能查历史）
+    app.get('/api/currency-ledger', (req: Request, res: Response) => {
+        const id = getAccId(ctx, req);
+        if (!id) return res.status(400).json({ ok: false, error: 'Missing x-account-id' });
+        try {
+            const data = readLedger(id, {
+                days: req.query.days,
+                currency: req.query.currency,
+                limit: req.query.limit,
+                before: req.query.before ? String(req.query.before) : '',
+            });
+            res.json({ ok: true, data });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+
+    // API: 农作物流水 / 牧场流水（同一套查询参数，scene 决定读哪个账本）
+    app.get('/api/operation-ledger', (req: Request, res: Response) => {
+        const id = getAccId(ctx, req);
+        if (!id) return res.status(400).json({ ok: false, error: 'Missing x-account-id' });
+        const scene = String(req.query.scene || 'farm');
+        if (scene !== 'farm' && scene !== 'ranch') {
+            return res.status(400).json({ ok: false, error: 'scene 只能是 farm 或 ranch' });
+        }
+        try {
+            const query = {
+                days: req.query.days,
+                op: req.query.op ? String(req.query.op) : '',
+                limit: req.query.limit,
+                before: req.query.before ? String(req.query.before) : '',
+            };
+            const data = scene === 'ranch' ? readRanchLedger(id, query) : readFarmLedger(id, query);
+            res.json({ ok: true, data });
         } catch (e: any) {
             handleApiError(res, e);
         }

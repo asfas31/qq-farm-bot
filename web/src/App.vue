@@ -1,63 +1,46 @@
 <script setup lang="ts">
-import { NConfigProvider } from 'naive-ui/es/config-provider'
-import { NDialogProvider } from 'naive-ui/es/dialog'
-import { NGlobalStyle } from 'naive-ui/es/global-style'
-import { dateZhCN, zhCN } from 'naive-ui/es/locales'
-import { NMessageProvider } from 'naive-ui/es/message'
-import { NNotificationProvider } from 'naive-ui/es/notification'
-import { darkTheme } from 'naive-ui/es/themes'
-import { storeToRefs } from 'pinia'
-import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
+import type { ThemeKey } from '@/styles/theme-presets'
+import { onMounted } from 'vue'
 import { RouterView } from 'vue-router'
-import PanelStatusBanner from '@/components/PanelStatusBanner.vue'
 import ToastContainer from '@/components/ToastContainer.vue'
 import { useAppStore } from '@/stores/app'
-import { useAppUpdateStore } from '@/stores/app-update'
-import { useStatusStore } from '@/stores/status'
-import { createNaiveThemeOverrides } from '@/ui/naive-theme'
+import { isThemeKey } from '@/styles/theme-presets'
 
-const { isDark } = storeToRefs(useAppStore())
-const appUpdateStore = useAppUpdateStore()
-const statusStore = useStatusStore()
-const { realtimeReconnecting, realtimeReconnectCount, serverWebBuildId } = storeToRefs(statusStore)
-const themeOverrides = computed(() => createNaiveThemeOverrides(isDark.value))
+const appStore = useAppStore()
 
-watch([realtimeReconnecting, realtimeReconnectCount], ([reconnecting, count]) => {
-  appUpdateStore.syncSocketState(reconnecting, count)
-}, { immediate: true })
-
-watch(serverWebBuildId, (buildId) => {
-  if (buildId)
-    appUpdateStore.observeBuildId(buildId)
-}, { immediate: true })
+// 立即应用保存的主题（在组件挂载前）
+const savedTheme = localStorage.getItem('ui_theme')
+if (isThemeKey(savedTheme))
+  appStore.applyTheme(savedTheme as ThemeKey)
 
 onMounted(() => {
-  appUpdateStore.startMonitoring()
-})
-
-onBeforeUnmount(() => {
-  appUpdateStore.stopMonitoring()
+  appStore.fetchTheme()
 })
 </script>
 
 <template>
-  <NConfigProvider
-    :theme="isDark ? darkTheme : null"
-    :theme-overrides="themeOverrides"
-    :locale="zhCN"
-    :date-locale="dateZhCN"
-  >
-    <NGlobalStyle />
-    <NMessageProvider placement="top-right" :max="4" keep-alive-on-hover>
-      <NDialogProvider>
-        <NNotificationProvider placement="top-right" :max="4">
-          <div class="app-shell h-screen w-screen overflow-hidden">
-            <RouterView />
-            <PanelStatusBanner />
-            <ToastContainer />
-          </div>
-        </NNotificationProvider>
-      </NDialogProvider>
-    </NMessageProvider>
-  </NConfigProvider>
+  <div class="app-root h-full w-full overflow-hidden ui-fg-1">
+    <RouterView />
+    <ToastContainer />
+  </div>
 </template>
+
+<style>
+/*
+ * 全局样式已迁到 styles/tokens.css（设计令牌 + 表面 + 页签 + 语义色）。
+ * 这里只保留应用根节点的背景，避免壳层和登录页出现两套底色。
+ */
+body {
+  margin: 0;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.app-root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--app-bg);
+}
+</style>

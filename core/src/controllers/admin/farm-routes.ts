@@ -15,7 +15,6 @@ const {
     getAccId,
     handleApiError,
     resolveAccId,
-    canAccessAccount,
 } = require('./middleware');
 
 function mountFarmRoutes(app: Application, ctx: AdminContext): void {
@@ -146,6 +145,38 @@ function mountFarmRoutes(app: Application, ctx: AdminContext): void {
 
         try {
             const data = await ctx.provider.useSelfInteractionItemBatch(id, req.body?.itemId, req.body?.landIds);
+            res.json({ ok: true, data });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+
+    // API: 在自己农场放置农场级道具（烟花桶 / 小兔子 / 发疯大葱），无需选地块。
+    // 农场同时存在的互动道具数量有服务端上限，撞上限时要么先清理（cleanExisting），
+    // 要么由服务端拒绝后自动清理重试一次（autoRetryAfterClean，默认开）。
+    app.post('/api/farm/interaction-items/use-farm', async (req: Request, res: Response) => {
+        const id = getAccId(ctx, req);
+        if (!id) return res.status(400).json({ ok: false, error: 'Missing x-account-id' });
+
+        try {
+            const data = await ctx.provider.useSelfFarmPlacementItem(id, req.body?.itemId, {
+                cleanExisting: req.body?.cleanExisting === true,
+                autoRetryAfterClean: req.body?.autoRetryAfterClean !== false,
+            });
+            res.json({ ok: true, data });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+
+    // API: 清理自己农场已放置的农场级互动道具（点燃烟花 / 点掉兔子），腾出同时存在名额。
+    // 抓包：农场主清理 = Farming{2: 一块作物地, 5:[item_id]}，回包带点燃奖励（6001 → 经验 1101×30）。
+    app.post('/api/farm/interaction-items/clean-farm', async (req: Request, res: Response) => {
+        const id = getAccId(ctx, req);
+        if (!id) return res.status(400).json({ ok: false, error: 'Missing x-account-id' });
+
+        try {
+            const data = await ctx.provider.cleanOwnFarmPlacementItems(id, req.body?.itemId ?? 0);
             res.json({ ok: true, data });
         } catch (e: any) {
             handleApiError(res, e);
@@ -442,6 +473,31 @@ function mountFarmRoutes(app: Application, ctx: AdminContext): void {
         }
     });
 
+    // API: 宠物商店里可用金币 / 金豆豆购买的宠物卡报价与余额。
+    app.get('/api/pets/shop', async (req: Request, res: Response) => {
+        const id = getAccId(ctx, req);
+        if (!id) return res.status(400).json({ ok: false, error: 'Missing x-account-id' });
+        try {
+            res.json({ ok: true, data: await ctx.provider.getPetPurchaseOffers(id) });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+
+    // API: 购买宠物卡（只买卡，不自动激活）。写前由 worker 复核拥有状态、币种、价格与限购。
+    app.post('/api/pets/purchase', async (req: Request, res: Response) => {
+        const id = getAccId(ctx, req);
+        if (!id) return res.status(400).json({ ok: false, error: 'Missing x-account-id' });
+        try {
+            const dogId = Math.max(0, Number(req.body?.dogId) || 0);
+            const goodsId = Math.max(0, Number(req.body?.goodsId) || 0);
+            if (!dogId || !goodsId) return res.status(400).json({ ok: false, error: '缺少 dogId 或 goodsId' });
+            res.json({ ok: true, data: await ctx.provider.purchasePet(id, dogId, goodsId, req.body?.expectedPrice) });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+
     // API: 使用狗粮。worker 调用经真实抓包确认的 DogService.AddFood（游戏内狗盆确认行为）。
     app.post('/api/pets/food/use', async (req: Request, res: Response) => {
         const id = getAccId(ctx, req);
@@ -507,14 +563,22 @@ function mountFarmRoutes(app: Application, ctx: AdminContext): void {
         }
     });
 
-    // API: 获取背包种子列表
+    // API: 获取背包种子列表（含优先级/已知种子同步）
     app.get('/api/bag/seeds', async (req: Request, res: Response) => {
         const id = getAccId(ctx, req);
         if (!id) return res.status(400).json({ ok: false, error: 'Missing x-account-id' });
 
         try {
-            const data = await ctx.provider.getBagSeeds(id);
-            res.json({ ok: true, data });
+            const seeds = await ctx.provider.getBagSeeds(id);
+            const result = store.syncBagSeedPriority(id, seeds);
+            res.json({
+                ok: true,
+                data: {
+                    seeds: result.seeds,
+                    priority: result.priority,
+                    knownIds: result.knownIds,
+                },
+            });
         } catch (e: any) {
             handleApiError(res, e);
         }
@@ -537,9 +601,6 @@ function mountFarmRoutes(app: Application, ctx: AdminContext): void {
     app.post('/api/accounts/:id/start', async (req: Request, res: Response) => {
         try {
             const accountId = resolveAccId(ctx, req.params.id);
-            if (!accountId || !canAccessAccount(ctx, req, accountId)) {
-                return res.status(404).json({ ok: false, error: 'Account not found' });
-            }
 
             const ok = await ctx.provider.startAccount(accountId);
             if (!ok) {
@@ -555,9 +616,6 @@ function mountFarmRoutes(app: Application, ctx: AdminContext): void {
     app.post('/api/accounts/:id/stop', async (req: Request, res: Response) => {
         try {
             const accountId = resolveAccId(ctx, req.params.id);
-            if (!accountId || !canAccessAccount(ctx, req, accountId)) {
-                return res.status(404).json({ ok: false, error: 'Account not found' });
-            }
 
             const ok = await ctx.provider.stopAccount(accountId);
             if (!ok) {

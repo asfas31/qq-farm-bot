@@ -6,10 +6,14 @@ const { PlantPhase } = require('../../config/config');
 const { getPlantName, getPlantById } = require('../../config/gameConfig');
 const {
     isAutomationOn,
+    getAutomation,
     getFriendQuietHours,
+    getFriendStealQuietHours,
     getFriendBlacklist,
+    getStealBlacklist,
     getPlantBlacklist,
     getFriendsListCacheTtlSec,
+    getBagSeedPriority,
 } = require('../../models/store');
 const { getUserState, networkEvents } = require('../../utils/network');
 const { isGatewayYieldError } = require('../../utils/low-priority-gate');
@@ -32,6 +36,9 @@ const {
     leaveFriendFarm,
     helpFarming,
     stealHarvest,
+    checkCanHelp,
+    helpHarvest,
+    helpPlant,
     putInsects,
     putWeeds,
     putInsectsDetailed,
@@ -159,7 +166,6 @@ function getFriendsListCacheTtlMs(): number {
 }
 
 // ============ 错误处理 ============
-
 function addFriendToBlacklist(friendGid: any, friendName: string, reason: string = ''): boolean {
     const gid: number = toNum(friendGid);
     if (!gid) return false;
@@ -204,7 +210,6 @@ export function handleFriendAccessError(friendGid: any, friendName: string, erro
 }
 
 // ============ 安静时段 ============
-
 export function parseTimeToMinutes(timeStr: string): number | null {
     const m: RegExpMatchArray | null = String(timeStr || '').match(/^(\d{1,2}):(\d{1,2})$/);
     if (!m) return null;
@@ -230,6 +235,22 @@ export function inFriendQuietHours(now?: Date): boolean {
     return cur >= start || cur < end; // 跨天时段
 }
 
+export function inFriendStealQuietHours(now?: Date): boolean {
+    const cfg: any = getFriendStealQuietHours();
+    if (!cfg || !cfg.enabled) return false;
+
+    const start: number | null = parseTimeToMinutes(cfg.start);
+    const end: number | null = parseTimeToMinutes(cfg.end);
+    if (start === null || end === null) return false;
+
+    const cur: number = now instanceof Date
+        ? getSystemClockMinutes(now.getTime())
+        : getSystemClockMinutes();
+    if (start === end) return true; // 起止相同视为全天静默
+    if (start < end) return cur >= start && cur < end;
+    return cur >= start || cur < end; // 跨天时段
+}
+
 export function inFarmQuietHours(now?: Date): boolean {
     if (!inFriendQuietHours(now)) return false;
     const cfg: any = getFriendQuietHours();
@@ -237,7 +258,6 @@ export function inFarmQuietHours(now?: Date): boolean {
 }
 
 // ============ 好友土地分析 ============
-
 interface AnalyzeResult {
     stealable: number[];
     stealableInfo: any[];
@@ -334,7 +354,6 @@ export function analyzeFriendLands(lands: any[], myGid: number, friendName: stri
 }
 
 // ============ 好友列表与土地详情 ============
-
 export type FriendPetState = 'protect' | 'other' | 'none' | 'unknown';
 
 /**
@@ -357,13 +376,62 @@ export function buildFriendPetView(friendGid: any): { petState: FriendPetState; 
     };
 }
 
+// 延迟引用密友服务，避免和好友列表工具循环依赖
+let _closeFriendService: any = null;
+function closeFriendRef(): any {
+    if (!_closeFriendService) _closeFriendService = require('../close-friend');
+    return _closeFriendService;
+}
+
 // 宠物结论随时会被 Enter 回包刷新，所以不写进好友列表缓存，只在返回前附加
 function withFriendPetView(list: any[]): any[] {
     return (Array.isArray(list) ? list : []).map((friend: any) => ({ ...friend, ...buildFriendPetView(friend.gid) }));
 }
 
+/** 好友列表附带密友等级与帮收/帮种权限（来自最近一次 GetCloseFriends，不额外发请求）。 */
+function withCloseFriendView(list: any[]): any[] {
+    const map: Map<number, any> = closeFriendRef().getCachedCloseFriendMap();
+    return (Array.isArray(list) ? list : []).map((friend: any) => {
+        const info: any = map.get(toNum(friend && friend.gid));
+        if (!info) {
+            return {
+                ...friend,
+                closeFriend: null,
+                closeFriendLevel: 0,
+                closeFriendType: 0,
+                closeFriendTypeName: '',
+                closeFriendRemark: '',
+                closeFriendPrivilegeSetting: null,
+                closeFriendCanHelpHarvest: false,
+                closeFriendCanHelpPlant: false,
+            };
+        }
+        return {
+            ...friend,
+            closeFriend: {
+                relationType: toNum(info.relationType),
+                relationTypeName: String(info.relationTypeName || ''),
+                relationLevel: toNum(info.relationLevel),
+                remark: String(info.remark || ''),
+                privilegeSetting: info.privilegeSetting || null,
+            },
+            closeFriendLevel: toNum(info.relationLevel),
+            closeFriendType: toNum(info.relationType),
+            closeFriendTypeName: String(info.relationTypeName || ''),
+            closeFriendRemark: String(info.remark || ''),
+            closeFriendPrivilegeSetting: info.privilegeSetting || null,
+            closeFriendCanHelpHarvest: !!info.canHelpHarvest,
+            closeFriendCanHelpPlant: !!info.canHelpPlant,
+        };
+    });
+}
+
 /**
  * 获取好友列表 (供面板)
+ *
+ * 只按 GID 排除自己，不按昵称过滤：微信侧没设昵称的好友会被游戏自动赋名「小小农夫」，
+ * 按名字剔掉会把这类真实好友整批丢掉（面板看不到、也不会去偷菜/帮忙）。
+ * 排除自己本来就靠 GID，昵称那一刀是多余的，而且牧场好友列表从来没有这条判断。
  */
 export function cacheFriendsListFromReply(reply: any): any[] {
     const selfGid: number = getUserState().gid;
@@ -379,6 +447,8 @@ export function cacheFriendsListFromReply(reply: any): any[] {
             avatarUrl: String(f.avatar_url || '').trim(),
             level: toNum(f.level),
             gold: toNum(f.gold),
+            // GetAll 回包 GameFriend.intimacy.value（field 29 / 内层 field 3），无该字段时为 0。
+            intimacy: toNum(f.intimacy?.value),
             plant: f.plant ? {
                 stealNum: toNum(f.plant.steal_plant_num),
                 dryNum: toNum(f.plant.dry_num),
@@ -423,10 +493,13 @@ export function cacheFriendsListFromReply(reply: any): any[] {
 export async function getFriendsList(forceSync: boolean = false, priority: 'low' | 'normal' = 'normal', propagateErrors: boolean = false): Promise<any[]> {
     const generation = friendsListGeneration;
     try {
+        try {
+            await closeFriendRef().ensureCloseFriendViewMap(forceSync);
+        } catch { /* 密友读取失败不影响好友列表 */ }
         // 检查缓存
         const now: number = Date.now();
         if (!forceSync && friendsListCache && (now - friendsListCacheTime) < getFriendsListCacheTtlMs() && !hasDueFriendSummary()) {
-            return withFriendPetView(friendsListCache);
+            return withCloseFriendView(withFriendPetView(friendsListCache));
         }
 
         log('好友', '开始获取好友列表', {
@@ -443,7 +516,7 @@ export async function getFriendsList(forceSync: boolean = false, priority: 'low'
             result: 'ok',
             count: result.length,
         });
-        return withFriendPetView(result);
+        return withCloseFriendView(withFriendPetView(result));
     } catch (e: any) {
         log('好友', `获取好友列表失败: ${e.message}`, {
             module: 'friend',
@@ -458,7 +531,7 @@ export async function getFriendsList(forceSync: boolean = false, priority: 'low'
 
 export function getFriendsListCacheOnly(): any[] {
     if (!Array.isArray(friendsListCache)) return [];
-    return withFriendPetView(friendsListCache);
+    return withCloseFriendView(withFriendPetView(friendsListCache));
 }
 
 export function isFriendsListPartial(): boolean { return friendsListPartial; }
@@ -507,7 +580,6 @@ export async function getFriendLandsDetail(friendGid: number, propagateErrors: b
 }
 
 // ============ 批量操作与面板操作 ============
-
 export async function runBatchWithFallback(
     ids: number[],
     batchFn: (ids: number[]) => Promise<any>,
@@ -680,6 +752,43 @@ export async function doFriendOperation(friendGid: any, opType: string, propagat
             };
         }
 
+        if (opType === 'helpHarvest' || opType === 'helpPlant') {
+            let canHelp: { canHelpPlant: boolean; canHelpHarvest: boolean };
+            try {
+                canHelp = await checkCanHelp(gid);
+            } catch (e: any) {
+                if (propagateErrors || isInvalidFriendAccessError(e)) throw e;
+                return { ok: false, opType, count: 0, message: `查询帮收/帮种资格失败: ${e.message}` };
+            }
+            if (opType === 'helpHarvest') {
+                if (!canHelp.canHelpHarvest) {
+                    return { ok: true, opType, count: 0, message: '密友等级未达到4级，或对方已关闭帮收权限' };
+                }
+                const target: number[] = collectHelpHarvestLandIds(lands);
+                if (target.length === 0) return { ok: true, opType, count: 0, message: '没有可帮收的成熟作物' };
+                count = await runBatchWithFallback(
+                    target,
+                    (ids: number[]) => helpHarvest(gid, ids),
+                    (ids: number[]) => helpHarvest(gid, ids),
+                    propagateErrors,
+                );
+                return { ok: true, opType, count, message: `帮收完成 ${count} 块` };
+            }
+            if (!canHelp.canHelpPlant) {
+                return { ok: true, opType, count: 0, message: '密友等级未达到4级，或对方已关闭帮种权限' };
+            }
+            const emptyIds: number[] = collectHelpPlantLandIds(lands);
+            if (emptyIds.length === 0) return { ok: true, opType, count: 0, message: '没有可帮种空地' };
+            const plantPlans: Array<{ seedId: number; landIds: number[] }> = await buildHelpPlantLayouts(emptyIds);
+            if (plantPlans.length === 0) return { ok: true, opType, count: 0, message: '背包没有可用种子' };
+            for (const plan of plantPlans) {
+                await helpPlant(gid, plan.seedId, plan.landIds);
+                count += plan.landIds.length;
+                if (count < MAX_CLOSE_HELP_PLANT_LAYOUTS) await randomDelay(220, 380);
+            }
+            return { ok: true, opType, count, message: `帮种完成 ${count} 块` };
+        }
+
         if (opType === 'bad') {
             let bugCount: number = 0;
             let weedCount: number = 0;
@@ -737,8 +846,86 @@ export async function doFriendOperation(friendGid: any, opType: string, propagat
     }
 }
 
-// ============ 拜访好友 ============
+// ============ 密友 4 级帮收 / 帮种 ============
 
+const MAX_CLOSE_HELP_PLANT_LAYOUTS = 12;
+
+/** 密友帮收：好友农场里所有已成熟、非副产占地的作物都可帮收（不只限可偷的）。 */
+function collectHelpHarvestLandIds(lands: any[]): number[] {
+    const landMap: any = buildLandMap(lands);
+    const ids: number[] = [];
+    for (const land of Array.isArray(lands) ? lands : []) {
+        const id: number = toNum(land && land.id);
+        if (id <= 0 || !land.unlocked || isOccupiedSlaveLand(land, landMap)) continue;
+        const plant: any = land.plant;
+        if (!plant || !Array.isArray(plant.phases) || plant.phases.length === 0) continue;
+        const phase: any = getCurrentPhase(plant.phases, false, '', toNum(plant.id));
+        if (!phase || toNum(phase.phase) !== toNum(PlantPhase.MATURE)) continue;
+        ids.push(id);
+    }
+    return [...new Set<number>(ids)];
+}
+
+/** 密友帮种：只挑已解锁、没有作物、也不是多格作物副产占地的空地。 */
+function collectHelpPlantLandIds(lands: any[]): number[] {
+    const landMap: any = buildLandMap(lands);
+    const ids: number[] = [];
+    for (const land of Array.isArray(lands) ? lands : []) {
+        const id: number = toNum(land && land.id);
+        if (id <= 0 || !land.unlocked || land.is_shared || isOccupiedSlaveLand(land, landMap)) continue;
+        if (land.plant && toNum(land.plant.id) > 0) continue;
+        ids.push(id);
+    }
+    return [...new Set<number>(ids)].sort((a, b) => a - b);
+}
+
+/**
+ * 帮种使用自己背包里的种子：优先按「背包种子优先顺序」选，其次等级降序。
+ * 多格作物复用自有农田的落位算法，尽量把空地排满。
+ */
+async function buildHelpPlantLayouts(emptyLandIds: number[]): Promise<Array<{ seedId: number; landIds: number[] }>> {
+    if (!Array.isArray(emptyLandIds) || emptyLandIds.length === 0) return [];
+    try {
+        const { getBagSeeds } = require('../warehouse');
+        const { sortBagSeedsForPlanting } = require('../farm/planting');
+        const { buildPlantingLayouts, selectNonOverlappingLayouts } = require('../farm/land-analysis');
+        const bagSeeds: any[] = await getBagSeeds();
+        const sortedSeeds: any[] = sortBagSeedsForPlanting(
+            (Array.isArray(bagSeeds) ? bagSeeds : []).filter((seed: any) => toNum(seed && seed.count) > 0),
+            getBagSeedPriority ? getBagSeedPriority() : [],
+        );
+        const remaining: number[] = [...new Set<number>(emptyLandIds)];
+        const plans: Array<{ seedId: number; landIds: number[] }> = [];
+        for (const seed of sortedSeeds) {
+            if (remaining.length === 0 || plans.length >= MAX_CLOSE_HELP_PLANT_LAYOUTS) break;
+            const seedId: number = toNum(seed && seed.seedId);
+            const count: number = toNum(seed && seed.count);
+            if (seedId <= 0 || count <= 0) continue;
+            const plantSize: number = Math.max(1, toNum(seed && seed.plantSize) || 1);
+            const layouts: any[] = selectNonOverlappingLayouts(
+                buildPlantingLayouts(remaining, plantSize),
+                Math.min(count, MAX_CLOSE_HELP_PLANT_LAYOUTS - plans.length),
+            );
+            for (const layout of layouts) {
+                const landIds: number[] = (layout.landIds || []).map((id: any) => toNum(id)).filter((id: number) => id > 0);
+                if (landIds.length === 0) continue;
+                plans.push({ seedId, landIds });
+                const used: Set<number> = new Set(landIds);
+                for (let index = remaining.length - 1; index >= 0; index--) {
+                    if (used.has(remaining[index])) remaining.splice(index, 1);
+                }
+            }
+        }
+        return plans;
+    } catch (e: any) {
+        logWarn('密友', `读取背包种子准备帮种失败: ${e && e.message ? e.message : e}`, {
+            module: 'close-friend', event: '帮种读取种子', result: 'error',
+        });
+        return [];
+    }
+}
+
+// ============ 拜访好友 ============
 interface VisitResult {
     acted: boolean;
     entered: boolean;
@@ -752,6 +939,8 @@ export interface VisitFriendOptions {
     allowHelp?: boolean;
     allowBad?: boolean;
     ignoreExpLimit?: boolean;
+    allowCloseHelpHarvest?: boolean;
+    allowCloseHelpPlant?: boolean;
 }
 
 /**
@@ -770,7 +959,7 @@ export async function visitFriend(
     const allowBad: boolean = options.allowBad !== false;
     const ignoreExpLimit: boolean = !!options.ignoreExpLimit;
 
-    const stealEnabled: boolean = allowSteal && !!isAutomationOn('friend_steal');
+    const stealEnabled: boolean = allowSteal && !!isAutomationOn('friend_steal') && !inFriendStealQuietHours();
     const badEnabled: boolean = allowBad && !!isAutomationOn('friend_bad');
     const stopWhenExpLimit: boolean = !!isAutomationOn('friend_help_exp_limit') && !ignoreExpLimit;
     if (!stopWhenExpLimit) schedulerRef().setCanGetHelpExp(true);
@@ -784,8 +973,12 @@ export async function visitFriend(
     const helpEnabled: boolean = options.allowHelp !== false
         && !!isAutomationOn('friend_help')
         && !helpBlockedByExpLimit;
+    const closeHelpHarvestEnabled: boolean = !!options.allowCloseHelpHarvest
+        && !!isAutomationOn('friend_close_help_harvest');
+    const closeHelpPlantEnabled: boolean = !!options.allowCloseHelpPlant
+        && !!isAutomationOn('friend_close_help_plant');
 
-    if (!stealEnabled && !badEnabled && !helpEnabled) {
+    if (!stealEnabled && !badEnabled && !helpEnabled && !closeHelpHarvestEnabled && !closeHelpPlantEnabled) {
         // 这一轮对这位好友无事可做：一个请求都不发
         return {
             acted: false,
@@ -848,8 +1041,66 @@ export async function visitFriend(
             }
         }
 
+    // 1.5 密友 4 级特权：进入好友农场后先确认服务端资格，再帮收 / 帮种。
+        let closeHelpPermission: { canHelpPlant: boolean; canHelpHarvest: boolean } | null = null;
+        if (closeHelpHarvestEnabled || closeHelpPlantEnabled) {
+            try {
+                closeHelpPermission = await checkCanHelp(gid);
+            } catch (error: any) {
+                if (isGatewayYieldError(error) || String(error.message).includes('stage=pending')) throw error;
+                if (isInvalidFriendAccessError(error)) throw error;
+                logWarn('密友', `查询帮收/帮种资格失败: ${name}: ${error && error.message ? error.message : error}`, {
+                    module: 'close-friend', event: '查询帮收帮种资格', result: 'error', friendName: name, friendGid: gid,
+                });
+            }
+        }
+
+        if (closeHelpHarvestEnabled && closeHelpPermission?.canHelpHarvest) {
+            const harvestLandIds: number[] = collectHelpHarvestLandIds(lands);
+            if (harvestLandIds.length > 0) {
+                const harvestedIds: number[] = [];
+                try {
+                    await helpHarvest(gid, harvestLandIds);
+                    harvestedIds.push(...harvestLandIds);
+                } catch (error: any) {
+                    if (isGatewayYieldError(error) || String(error.message).includes('stage=pending')) throw error;
+                    if (isInvalidFriendAccessError(error)) throw error;
+                    // 批量失败时逐块降级，避免某一块状态变化导致整批都收不到
+                    for (const landId of harvestLandIds) {
+                        try {
+                            await helpHarvest(gid, [landId]);
+                            harvestedIds.push(landId);
+                        } catch (singleError: any) {
+                            if (isGatewayYieldError(singleError) || String(singleError.message).includes('stage=pending')) throw singleError;
+                            if (isInvalidFriendAccessError(singleError)) throw singleError;
+                        }
+                        await randomDelay(150, 260);
+                    }
+                }
+                if (harvestedIds.length > 0) {
+                    const done: Set<number> = new Set(harvestedIds);
+                    status.stealable = status.stealable.filter((id: number) => !done.has(id));
+                    status.stealableInfo = status.stealableInfo.filter((item: any) => !done.has(toNum(item && item.landId)));
+                    actions.push(`帮收${harvestedIds.length}块`);
+                    totalActions.closeHarvest += harvestedIds.length;
+                    await randomDelay(200, 350);
+                }
+            }
+        }
+
         // 2. 偷菜操作
-        if (stealEnabled && status.stealable.length > 0) {
+        // 名单新鲜度复核（复核点二）：进农场之后还 await 过一次帮忙，worker 可能已同步新配置，
+    // 而 stealEnabled 是进农场前捕获的局部量、不会跟着变。命中即不偷，帮忙与捣乱照旧。
+    // 只查一次：批量失败后的逐地重试在同一个分支里，入口一次即覆盖整段。读配置异常按命中处理。
+    let stealAllowedNow = stealEnabled && !inFriendStealQuietHours();
+    if (stealAllowedNow) {
+        try {
+            if (getStealBlacklist(accountId).includes(gid)) stealAllowedNow = false;
+        } catch {
+            stealAllowedNow = false;
+        }
+    }
+        if (stealAllowedNow && status.stealable.length > 0) {
             const targetLands: number[] = status.stealable;
 
             let ok: number = 0;
@@ -867,6 +1118,7 @@ export async function visitFriend(
                 if (isInvalidFriendAccessError(error, true)) throw error;
                 // 批量失败，降级为单个
                 for (const landId of targetLands) {
+                    if (inFriendStealQuietHours()) break;
                     try {
                         await stealHarvest(gid, [landId]);
                         ok++;
@@ -888,21 +1140,76 @@ export async function visitFriend(
             }
         }
 
-        // 3. 捣乱操作 (放虫/放草)
-        if (badEnabled && !schedulerRef().isBadOperationLimitReached()) {
-            if (status.canPutWeed.length > 0) {
-                const remaining: number = schedulerRef().getRemainingBadOperationTimes();
-                const toProcess: number[] = status.canPutWeed.slice(0, remaining);
-                const ok: number = await putWeeds(gid, toProcess);
-                if (ok > 0) { actions.push(`放草${ok}`); totalActions.putWeed += ok; }
-                if (!schedulerRef().isBadOperationLimitReached()) await randomDelay(500, 800);
+    // 2.5 密友帮种：用自己背包里的种子给密友的空地播种
+    if (closeHelpPlantEnabled && closeHelpPermission?.canHelpPlant) {
+        const emptyLandIds: number[] = collectHelpPlantLandIds(lands);
+        const plantPlans: Array<{ seedId: number; landIds: number[] }> = await buildHelpPlantLayouts(emptyLandIds);
+        let plantedLandCount: number = 0;
+        for (const plan of plantPlans) {
+            if (plantedLandCount >= MAX_CLOSE_HELP_PLANT_LAYOUTS) break;
+            try {
+                await helpPlant(gid, plan.seedId, plan.landIds);
+                plantedLandCount += plan.landIds.length;
+            } catch (error: any) {
+                if (isGatewayYieldError(error) || String(error.message).includes('stage=pending')) throw error;
+                if (isInvalidFriendAccessError(error)) throw error;
+                logWarn('密友', `帮种失败: ${name}: ${error && error.message ? error.message : error}`, {
+                    module: 'close-friend', event: '帮种', result: 'error', friendName: name, friendGid: gid,
+                });
+                break;
             }
+            await randomDelay(220, 380);
+        }
+        if (plantedLandCount > 0) {
+            actions.push(`帮种${plantedLandCount}块`);
+            totalActions.closePlant += plantedLandCount;
+        }
+    }
+
+    // 3. 捣乱操作 (放虫/放草)
+    if (badEnabled && !schedulerRef().isBadOperationLimitReached()) {
+        if (status.canPutWeed.length > 0) {
+            const remaining: number = schedulerRef().getRemainingBadOperationTimes();
+            const toProcess: number[] = status.canPutWeed.slice(0, remaining);
+            const ok: number = await putWeeds(gid, toProcess);
+            if (ok > 0) { actions.push(`放草${ok}`); totalActions.putWeed += ok; }
+            if (!schedulerRef().isBadOperationLimitReached()) await randomDelay(500, 800);
+        }
 
             if (!schedulerRef().isBadOperationLimitReached() && status.canPutBug.length > 0) {
                 const remaining: number = schedulerRef().getRemainingBadOperationTimes();
-                const toProcess: number[] = status.canPutBug.slice(0, remaining);
-                const ok: number = await putInsects(gid, toProcess);
-                if (ok > 0) { actions.push(`放虫${ok}`); totalActions.putBug += ok; }
+                let toProcess: number[] = status.canPutBug.slice(0, remaining);
+
+                // 黄金虫优先；已经放黄金虫的地块不再叠普通虫。
+                if (toProcess.length > 0 && isAutomationOn('friend_golden_bug')) {
+                    const { resolveGoldenBugTargets, placeGoldenBugs } = require('./golden-bug');
+                    const automation: any = getAutomation();
+                    const goldenTargets: number[] = await resolveGoldenBugTargets(
+                        toProcess,
+                        toNum(automation?.goldenBugKeepCount),
+                        toNum(automation?.goldenBugRoundLimit),
+                    );
+                    if (goldenTargets.length > 0) {
+                        try {
+                            const placed: { applied: number[] } = await placeGoldenBugs(gid, lands, goldenTargets);
+                            if (placed.applied.length > 0) {
+                                actions.push(`黄金虫${placed.applied.length}`);
+                                totalActions.putBug += placed.applied.length;
+                                const done = new Set<number>(placed.applied);
+                                toProcess = toProcess.filter((id: number) => !done.has(id));
+                            }
+                        } catch (e: any) {
+                            logWarn('好友', `${name}: 放黄金虫失败 ${e.message}`, {
+                                module: 'friend', event: '放黄金虫', result: 'error', friendName: name, friendGid: gid,
+                            });
+                        }
+                    }
+                }
+
+                if (toProcess.length > 0) {
+                    const ok: number = await putInsects(gid, toProcess);
+                    if (ok > 0) { actions.push(`放虫${ok}`); totalActions.putBug += ok; }
+                }
                 await randomDelay(500, 800);
             }
         }
@@ -923,7 +1230,6 @@ export async function visitFriend(
 }
 
 // ============ 缓存管理 ============
-
 export function clearFriendsListCache(): void {
     friendsListGeneration++;
     friendsListCache = null;

@@ -4,48 +4,24 @@ export {};
 
 const crypto = require('node:crypto');
 const store = require('../../models/store');
-const userStore = require('../../models/user-store');
-const netIp = require('../../services/net-ip');
-const securityPolicy = require('../../services/security-policy');
-const loginAudit = require('../../services/login-audit');
 const { normalizeAccountRef, resolveAccountId } = require('../../services/account-resolver');
-
-interface AuthInfo {
-    userId: string;
-    username: string;
-    role: 'admin' | 'user';
-    expiresAt: number;
-}
 
 interface AuthenticatedRequest extends Request {
     adminToken?: string;
-    auth?: AuthInfo;
 }
 
 function getClientIp(req: Request): string {
-    // 取 TCP 层真实地址，作为是否采信转发头的依据。
-    // 直连暴露在公网时 X-Forwarded-For / X-Real-IP / CF-Connecting-IP 全部可由客户端伪造，
-    // 之前直接信任这些头会让审计日志里的 IP 变成任意值，也会让 IP 白名单形同虚设。
-    const socketIp = netIp.normalizeIp(
-        (req.socket && (req.socket as any).remoteAddress)
-        || (req as any).connection?.remoteAddress
-        || (req as any).socket?.address?.()?.address
-        || '',
-    );
-    if (!socketIp) return 'unknown';
-    if (!securityPolicy.isTrustedProxy(socketIp)) return socketIp;
-
     const cfIp = req.headers['cf-connecting-ip'];
-    if (cfIp) return netIp.normalizeIp(String(cfIp).split(',')[0]);
+    if (cfIp) return String(cfIp).trim();
     const realIp = req.headers['x-real-ip'];
-    if (realIp) return netIp.normalizeIp(String(realIp).split(',')[0]);
+    if (realIp) return String(realIp).trim();
     const forwarded = req.headers['x-forwarded-for'];
     if (forwarded) {
-        // 代理追加在最右侧，取最右侧一跳才是代理真实看到的来源
-        const hops = String(forwarded).split(',').map(item => netIp.normalizeIp(item)).filter(Boolean);
-        if (hops.length) return hops[hops.length - 1];
+        const first = String(forwarded).split(',').map(item => item.trim()).find(Boolean);
+        if (first) return first;
     }
-    return socketIp;
+    const address = req.ip || (req as any).connection?.remoteAddress || req.socket?.remoteAddress;
+    return String(address || 'unknown').replace(/^::ffff:/, '');
 }
 
 const issueToken = (): string => crypto.randomBytes(24).toString('hex');
@@ -53,88 +29,14 @@ const issueToken = (): string => crypto.randomBytes(24).toString('hex');
 function createAuthRequired(ctx: AdminContext) {
     return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
         const token = String(req.headers['x-admin-token'] || '');
-        if (!token) {
+        if (!token || !ctx.tokens.has(token)) {
             res.status(401).json({ ok: false, error: 'Unauthorized' });
             return;
         }
-        const session = userStore.getSession(token);
-        if (session) {
-            // 管理员会话绑定登录 IP：token 被复制走也无法在另一条线路上继续用。
-            // 移动网络换 IP 属于正常现象，命中后只要求重新登录，不锁定账号。
-            if (session.role === 'admin' && securityPolicy.isAdminIpBindingEnabled()) {
-                const currentIp = getClientIp(req);
-                const boundIp = netIp.normalizeIp(session.ip || '');
-                if (boundIp && currentIp !== 'unknown' && boundIp !== currentIp) {
-                    loginAudit.recordLoginAudit({
-                        username: session.username,
-                        role: 'admin',
-                        ip: currentIp,
-                        action: 'session',
-                        result: 'failure',
-                        reason: `ip_changed bound=${boundIp}`,
-                        userAgent: String(req.headers['user-agent'] || ''),
-                    });
-                    res.status(401).json({
-                        ok: false,
-                        error: '登录来源 IP 已变更，请重新登录',
-                        errorType: 'ip_changed',
-                    });
-                    return;
-                }
-            }
-            req.auth = {
-                userId: session.userId,
-                username: session.username,
-                role: session.role,
-                expiresAt: session.expiresAt,
-            };
-            req.adminToken = token;
-            if (!ctx.tokens.has(token)) ctx.tokens.add(token);
-            next();
-            return;
-        }
-        // 不再保留「内存 token 直接当管理员」的兼容分支：
-        // 该分支会让已作废的 token 继续有效，等于给账号留了后门。
-        // 会话唯一来源是 data/sessions.json，删除即失效。
-        res.status(401).json({ ok: false, error: 'Unauthorized' });
-    };
-}
-
-/** 仅超级管理员可访问的路由守卫。 */
-function createAdminRequired() {
-    return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
-        if (!req.auth || req.auth.role !== 'admin') {
-            res.status(403).json({ ok: false, error: '需要超级管理员权限', errorType: 'forbidden' });
-            return;
-        }
+        req.adminToken = token;
         next();
     };
 }
-
-function getAuth(req: Request): AuthInfo | null {
-    return (req as AuthenticatedRequest).auth || null;
-}
-
-function isAdmin(req: Request): boolean {
-    const auth = getAuth(req);
-    return !!auth && auth.role === 'admin';
-}
-
-function ownsAccount(account: any, auth: AuthInfo | null): boolean {
-    if (!account) return false;
-    if (!auth) return false;
-    if (auth.role === 'admin') return true;
-    return String(account.ownerId || '') === auth.userId;
-}
-
-function scopedAccounts(ctx: AdminContext, req?: Request): any[] {
-    const list = getAccountList(ctx);
-    if (!req) return list;
-    const auth = getAuth(req);
-    if (!auth || auth.role === 'admin') return list;
-    return list.filter(account => ownsAccount(account, auth));
-}
-
 
 function getAccountList(ctx: AdminContext): any[] {
     try {
@@ -149,21 +51,37 @@ function getAccountList(ctx: AdminContext): any[] {
     return Array.isArray(data.accounts) ? data.accounts : [];
 }
 
-function getAccountIds(ctx: AdminContext, req?: Request): string[] {
-    return scopedAccounts(ctx, req).map((account: any) => String(account.id || '')).filter(Boolean);
+function getAccountIds(ctx: AdminContext): string[] {
+    return getAccountList(ctx).map((account: any) => String(account.id || '')).filter(Boolean);
 }
 
+// 启动/停号过程中 Worker 尚未就绪、连接正在切换都属于预期状态，不能按内部错误返回 500；
+// 否则前端会在扫码登录后的启动窗口里误报“服务器错误 500”，并把正常启动显示成失败。
+const SOFT_RUNTIME_ERRORS = [
+    '账号未运行',
+    '账号未连接',
+    '账号已离线',
+    '账号连接已断开',
+    '连接未打开',
+    '账号尚未登录',
+];
+
 const isSoftRuntimeError = (err: any): boolean => {
-    const message = String(typeof err === 'string' ? err : err?.message || '');
-    return message === '账号未运行' || message === 'API Timeout';
+    const message = String(typeof err === 'string' ? err : err?.message || '').trim();
+    if (message === 'API Timeout' || message === 'Request Timeout') return true;
+    return SOFT_RUNTIME_ERRORS.some(prefix => message === prefix
+        || message.startsWith(`${prefix}:`)
+        || message.startsWith(`${prefix} `));
 };
 
 function isGatewayProtocolError(err: any): boolean {
     const message = String(typeof err === 'string' ? err : err?.message || '').trim();
+    // 服务名前缀与错误码拆成两次独立判断：原先 [\w-]+ 与 .*? 字符集重叠，会触发多项式回溯。
+    const protocolCode = /^(?:[\w-]+\.)+[\w-]+/.test(message) && /\bcode=\d+(?:\s|$)/.test(message);
     return String(err?.name || '') === 'GatewayError'
         || typeof err?.errorMessage === 'string'
         || typeof err?.error_message === 'string'
-        || /^(?:[\w-]+\.)+[\w-]+(?:\s+.*?)?\bcode=\d+(?:\s|$)/.test(message);
+        || protocolCode;
 }
 
 function getProtocolErrorMessage(err: any): string {
@@ -172,7 +90,8 @@ function getProtocolErrorMessage(err: any): string {
 
     const message = String(typeof err === 'string' ? err : err?.message || '').trim();
     if (!isGatewayProtocolError(err)) return '';
-    return message.match(/\bcode=\d+\b\s*(.*)$/)?.[1]?.trim() || '';
+    // (.*) 本就覆盖空白，后面紧接 .trim()，去掉前置 \s* 以消除相邻量词的重叠回溯。
+    return message.match(/\bcode=\d+\b(.*)$/)?.[1]?.trim() || '';
 }
 
 function handleApiError(res: Response, err: any): void {
@@ -202,23 +121,7 @@ function resolveAccId(ctx: AdminContext, rawRef: any): string {
 }
 
 function getAccId(ctx: AdminContext, req: Request): string {
-    const id = resolveAccId(ctx, req.headers['x-account-id']);
-    if (!id) return '';
-    const auth = getAuth(req);
-    if (!auth || auth.role === 'admin') return id;
-    const account = getAccountList(ctx).find((item: any) => String(item.id) === id);
-    return ownsAccount(account, auth) ? id : '';
-}
-
-/** 接口内显式传入账号引用时用它做归属校验（管理员放行）。 */
-function canAccessAccount(ctx: AdminContext, req: Request, rawRef: any): boolean {
-    const auth = getAuth(req);
-    if (!auth) return false;
-    if (auth.role === 'admin') return true;
-    const ref = resolveAccId(ctx, rawRef);
-    if (!ref) return false;
-    const account = getAccountList(ctx).find((item: any) => String(item.id) === ref);
-    return ownsAccount(account, auth);
+    return resolveAccId(ctx, req.headers['x-account-id']);
 }
 
 function buildKnownFriendGidSettings(accountId: string): {
@@ -227,13 +130,9 @@ function buildKnownFriendGidSettings(accountId: string): {
     friendsListCacheTtlSec: number;
 } {
     return {
-        knownFriendGids: store.getKnownFriendGids ? store.getKnownFriendGids(accountId) : [],
-        knownFriendGidSyncCooldownSec: store.getKnownFriendGidSyncCooldownSec
-            ? store.getKnownFriendGidSyncCooldownSec(accountId)
-            : 600,
-        friendsListCacheTtlSec: store.getFriendsListCacheTtlSec
-            ? store.getFriendsListCacheTtlSec(accountId)
-            : 60,
+        knownFriendGids: store.getKnownFriendGids(accountId),
+        knownFriendGidSyncCooldownSec: store.getKnownFriendGidSyncCooldownSec(accountId),
+        friendsListCacheTtlSec: store.getFriendsListCacheTtlSec(accountId),
     };
 }
 
@@ -241,12 +140,6 @@ module.exports = {
     getClientIp,
     issueToken,
     createAuthRequired,
-    createAdminRequired,
-    getAuth,
-    isAdmin,
-    ownsAccount,
-    scopedAccounts,
-    canAccessAccount,
     getAccountList,
     getAccountIds,
     isSoftRuntimeError,

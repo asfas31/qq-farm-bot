@@ -1,25 +1,37 @@
 <script setup lang="ts">
+/**
+ * 空数据 / 未选账号 / 加载失败的统一占位。
+ * 之前每页各写一段 `rounded-lg bg-white p-8 text-center`，图标尺寸和文案层级都不一样。
+ */
 withDefaults(defineProps<{
+  icon?: string
   title: string
   description?: string
-  icon?: string
-  tone?: 'default' | 'error'
-  /** 嵌在卡片里使用时去掉边框与背景。 */
-  bare?: boolean
-}>(), { icon: 'i-carbon-information', tone: 'default', bare: false })
+  /** card 用在页面级占位，panel 嵌在卡片内部时用，避免双层边框。 */
+  variant?: 'card' | 'panel'
+  tone?: 'neutral' | 'danger'
+}>(), {
+  icon: 'i-carbon-information',
+  variant: 'card',
+  tone: 'neutral',
+  description: '',
+})
 </script>
 
 <template>
-  <div class="empty-state" :class="{ 'empty-state--bare': bare, 'empty-state--error': tone === 'error' }" role="status">
-    <span class="empty-state__badge" aria-hidden="true">
-      <span class="empty-state__icon" :class="icon" />
-    </span>
-    <strong class="empty-state__title">{{ title }}</strong>
-    <p v-if="description" class="empty-state__description">
+  <div
+    class="empty-state"
+    :class="[variant === 'card' ? 'ui-card' : 'empty-state--panel', tone === 'danger' ? 'is-danger' : '']"
+  >
+    <span class="empty-state-icon" :class="icon" />
+    <p class="empty-state-title">
+      {{ title }}
+    </p>
+    <p v-if="description" class="empty-state-desc">
       {{ description }}
     </p>
-    <div v-if="$slots.default" class="empty-state__actions">
-      <slot />
+    <div v-if="$slots.action" class="empty-state-action">
+      <slot name="action" />
     </div>
   </div>
 </template>
@@ -27,66 +39,45 @@ withDefaults(defineProps<{
 <style scoped>
 .empty-state {
   display: flex;
-  min-width: 0;
+  min-height: 11rem;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 44px 20px;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-card);
-  background: var(--ui-surface);
-  box-shadow:
-    inset 0 1px 0 var(--glass-highlight),
-    var(--ui-shadow-sm);
+  justify-content: center;
+  padding: 2rem 1.5rem;
   text-align: center;
 }
 
-.empty-state--bare {
-  padding-block: 36px;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
+.empty-state--panel {
+  border: 1px dashed var(--surface-border);
+  border-radius: var(--r-md);
+  background: var(--surface-inset);
 }
 
-.empty-state__badge {
-  display: grid;
-  width: 56px;
-  height: 56px;
-  margin-bottom: 8px;
-  place-items: center;
-  border-radius: 18px;
-  color: var(--ui-muted);
-  background: var(--ui-surface-soft);
+.empty-state-icon {
+  margin-bottom: 0.75rem;
+  color: var(--text-3);
+  font-size: 1.75rem;
 }
 
-.empty-state__icon {
-  font-size: 26px;
+.is-danger .empty-state-icon {
+  color: var(--danger);
 }
 
-.empty-state--error .empty-state__badge {
-  color: var(--ui-warning);
-  background: var(--ui-warning-soft);
+.empty-state-title {
+  color: var(--text-1);
+  font-size: 0.875rem;
+  font-weight: 600;
 }
 
-.empty-state__title {
-  color: var(--ui-ink);
-  font-size: 15px;
-  font-weight: var(--fw-600);
-}
-
-.empty-state__description {
-  max-width: 420px;
-  margin: 0;
-  color: var(--ui-muted);
-  font-size: 13px;
+.empty-state-desc {
+  max-width: 26rem;
+  margin-top: 0.375rem;
+  color: var(--text-3);
+  font-size: 0.8125rem;
   line-height: 1.6;
 }
 
-.empty-state__actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
-  margin-top: 10px;
+.empty-state-action {
+  margin-top: 1rem;
 }
 </style>

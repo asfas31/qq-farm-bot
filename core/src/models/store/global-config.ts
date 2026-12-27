@@ -1,6 +1,6 @@
-import type { GlobalConfig, LoginSettings, OfflineReminder, PushTarget, SystemConfig, UIConfig } from '../../types/config';
+import type { GlobalConfig, LoginSettings, OfflineReminder, SystemConfig, UIConfig } from '../../types/config';
 import { normalizeNotificationTypes } from '../../config/notification-types';
-import { isPushChannelConfigured, parseQQBotTarget, readPushChannels, singlePushChannel } from '../../config/push-channels';
+import { isPushChannelConfigured, readPushChannels, singlePushChannel } from '../../config/push-channels';
 export {};
 
 const { DEFAULT_CLIENT_VERSION, DEFAULT_WX_CLIENT_VERSION, DEFAULT_TIME_ZONE, normalizeTimeZone, resolveClientVersionUpdatedAt } = require('../../config/config');
@@ -19,73 +19,24 @@ const {
 
 function normalizeOfflineReminder(input: unknown): OfflineReminder {
     const src: Record<string, any> = (input && typeof input === 'object') ? input as Record<string, any> : {};
-    const rawDaily = (src.dailyReport && typeof src.dailyReport === 'object') ? src.dailyReport : {};
-    const rawHour = Number.parseInt(rawDaily.hour, 10);
-    const rawMinute = Number.parseInt(rawDaily.minute, 10);
-    const rawMax = Number.parseInt(rawDaily.maxAccounts, 10);
-    const dailyReport = {
-        enabled: rawDaily.enabled === true,
-        hour: Number.isFinite(rawHour) ? Math.min(23, Math.max(0, rawHour)) : DEFAULT_OFFLINE_REMINDER.dailyReport.hour,
-        minute: Number.isFinite(rawMinute) ? Math.min(59, Math.max(0, rawMinute)) : DEFAULT_OFFLINE_REMINDER.dailyReport.minute,
-        maxAccounts: Number.isFinite(rawMax) ? Math.min(30, Math.max(1, rawMax)) : DEFAULT_OFFLINE_REMINDER.dailyReport.maxAccounts,
-    };
-    const rawRealtime = (src.realtimePush && typeof src.realtimePush === 'object') ? src.realtimePush : {};
-    const clamp = (value: any, fallback: number, min: number, max: number) => {
-        const parsed = Number.parseInt(value, 10);
-        return Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
-    };
-    const realtimePush = {
-        // 老配置没有这个字段时默认开启实时推送；显式关闭才停用。
-        enabled: rawRealtime.enabled === undefined ? DEFAULT_OFFLINE_REMINDER.realtimePush.enabled : rawRealtime.enabled === true,
-        windowSec: clamp(rawRealtime.windowSec, DEFAULT_OFFLINE_REMINDER.realtimePush.windowSec, 5, 600),
-        minIntervalSec: clamp(rawRealtime.minIntervalSec, DEFAULT_OFFLINE_REMINDER.realtimePush.minIntervalSec, 10, 3600),
-        dailyLimit: clamp(rawRealtime.dailyLimit, DEFAULT_OFFLINE_REMINDER.realtimePush.dailyLimit, 1, 1000),
-        markdown: rawRealtime.markdown === undefined ? DEFAULT_OFFLINE_REMINDER.realtimePush.markdown : rawRealtime.markdown === true,
-    };
     let offlineDeleteSec = Number.parseInt(src.offlineDeleteSec, 10);
     if (!Number.isFinite(offlineDeleteSec) || offlineDeleteSec < 0) {
         offlineDeleteSec = DEFAULT_OFFLINE_REMINDER.offlineDeleteSec;
     }
     const channels = readPushChannels(src);
     const primary = channels.find(entry => entry.enabled);
-    // 旧配置只有一个 qqbot 渠道端点，迁移成管理员的推送账号；之后按归属分组推送。
-    let pushTargets: PushTarget[] = [];
-    if (Array.isArray(src.pushTargets)) {
-        const seen = new Set<string>();
-        for (const raw of src.pushTargets) {
-            if (!raw || typeof raw !== 'object') continue;
-            const endpoint = String((raw as any).endpoint || '').trim();
-            if (!parseQQBotTarget(endpoint)) continue;
-            const id = String((raw as any).id || '').trim() || require('node:crypto').randomUUID();
-            if (seen.has(id)) continue;
-            seen.add(id);
-            pushTargets.push({
-                id,
-                label: String((raw as any).label || id).slice(0, 40),
-                ownerId: String((raw as any).ownerId || 'admin').trim() || 'admin',
-                endpoint,
-                enabled: (raw as any).enabled === true,
-            });
-        }
-    }
-    else {
-        const legacy = channels.find(entry => entry.channel === 'qqbot' && parseQQBotTarget(entry.endpoint));
-        if (legacy) {
-            pushTargets = [{
-                id: 'admin-default',
-                label: '管理员',
-                ownerId: 'admin',
-                endpoint: legacy.endpoint,
-                enabled: legacy.enabled === true,
-            }];
-        }
-    }
     const title = (src.title !== undefined && src.title !== null)
         ? String(src.title).trim()
         : DEFAULT_OFFLINE_REMINDER.title;
     const msg = (src.msg !== undefined && src.msg !== null)
         ? String(src.msg).trim()
         : DEFAULT_OFFLINE_REMINDER.msg;
+    const rawReloginUrlMode = (src.reloginUrlMode !== undefined && src.reloginUrlMode !== null)
+        ? String(src.reloginUrlMode).trim().toLowerCase()
+        : DEFAULT_OFFLINE_REMINDER.reloginUrlMode;
+    const reloginUrlMode = ['none', 'qq_link', 'qr_link'].includes(rawReloginUrlMode)
+        ? rawReloginUrlMode
+        : DEFAULT_OFFLINE_REMINDER.reloginUrlMode;
     return {
         notificationTypes: normalizeNotificationTypes(src.notificationTypes),
         channels,
@@ -95,10 +46,8 @@ function normalizeOfflineReminder(input: unknown): OfflineReminder {
         secret: primary?.secret ?? '',
         title,
         msg,
+        reloginUrlMode,
         offlineDeleteSec,
-        dailyReport,
-        realtimePush,
-        pushTargets,
     };
 }
 
@@ -135,15 +84,6 @@ function normalizeLoginSettings(input: unknown): LoginSettings {
         qqQrLogin: typeof src.qqQrLogin === 'boolean' ? src.qqQrLogin : DEFAULT_LOGIN_SETTINGS.qqQrLogin,
         napCatEndpoint: typeof src.napCatEndpoint === 'string' ? src.napCatEndpoint.trim() : DEFAULT_LOGIN_SETTINGS.napCatEndpoint,
         napCatSignature: typeof src.napCatSignature === 'string' ? src.napCatSignature.trim() : DEFAULT_LOGIN_SETTINGS.napCatSignature,
-        qqCaptureEnabled: typeof src.qqCaptureEnabled === 'boolean' ? src.qqCaptureEnabled : DEFAULT_LOGIN_SETTINGS.qqCaptureEnabled,
-        qqCaptureApiUrl: typeof src.qqCaptureApiUrl === 'string'
-            ? src.qqCaptureApiUrl.trim().replace(/\/+$/, '')
-            : DEFAULT_LOGIN_SETTINGS.qqCaptureApiUrl,
-        announcementEnabled: typeof src.announcementEnabled === 'boolean' ? src.announcementEnabled : DEFAULT_LOGIN_SETTINGS.announcementEnabled,
-        announcementContent: typeof src.announcementContent === 'string' ? src.announcementContent : DEFAULT_LOGIN_SETTINGS.announcementContent,
-        qqGroupEnabled: typeof src.qqGroupEnabled === 'boolean' ? src.qqGroupEnabled : DEFAULT_LOGIN_SETTINGS.qqGroupEnabled,
-        qqGroup: typeof src.qqGroup === 'string' ? src.qqGroup.trim() : DEFAULT_LOGIN_SETTINGS.qqGroup,
-        qqGroupLink: typeof src.qqGroupLink === 'string' ? src.qqGroupLink.trim() : DEFAULT_LOGIN_SETTINGS.qqGroupLink,
         wxKickoutRelogin: normalizeWxKickoutRelogin(src.wxKickoutRelogin),
     };
 }
@@ -153,12 +93,17 @@ function getLoginSettings(): LoginSettings {
 }
 
 function setLoginSettings(cfg: Partial<LoginSettings> | undefined): LoginSettings {
-    const next = normalizeLoginSettings({ ...getLoginSettings(), ...(cfg || {}) });
+    const current = getLoginSettings();
+    const merged: Record<string, any> = { ...current };
+    for (const [key, value] of Object.entries(cfg || {})) {
+        if (value !== undefined) merged[key] = value;
+    }
+    if (cfg?.wxKickoutRelogin && typeof cfg.wxKickoutRelogin === 'object') {
+        merged.wxKickoutRelogin = { ...current.wxKickoutRelogin, ...cfg.wxKickoutRelogin };
+    }
+    const next = normalizeLoginSettings(merged);
     if (next.qqQrLogin && (!next.napCatEndpoint || !next.napCatSignature)) {
         throw new Error('开启 QQ 扫码登录前，请配置 NapCat 接口地址和接口签名');
-    }
-    if (next.qqCaptureEnabled && !next.qqCaptureApiUrl && !process.env.QQ_CAPTURE_API_URL) {
-        throw new Error('开启 QQ 自动抓包登录前，请配置抓包服务地址');
     }
     saveGlobalConfig({ loginSettings: next });
     return getLoginSettings();
@@ -220,9 +165,16 @@ function setSystemConfig(config: Partial<SystemConfig> | undefined): SystemConfi
     };
     const topVersion = String(config.clientVersion || '').trim();
     const deviceVersion = String(config.deviceInfo?.clientVersion || '').trim();
-    const requestedVersion = deviceVersion || topVersion || current?.clientVersion;
+    const currentVersion = String(current?.clientVersion || DEFAULT_DEVICE_INFO.clientVersion).trim();
+    // 旧版前端会同时提交顶层 clientVersion 和整份 deviceInfo（其中带的
+    // clientVersion 是加载时的旧值）。优先采用相对当前值发生变化的那个，
+    // 编辑客户端版本时才能落盘，而不是被旧设备快照覆盖回旧版本。
+    const requestedVersion = topVersion && topVersion !== currentVersion
+        ? topVersion
+        : deviceVersion && deviceVersion !== currentVersion
+            ? deviceVersion
+            : topVersion || deviceVersion || current?.clientVersion;
     const clientVersion = requestedVersion || DEFAULT_DEVICE_INFO.clientVersion;
-    const currentVersion = String(globalConfig.systemConfig?.clientVersion || DEFAULT_DEVICE_INFO.clientVersion).trim();
     const currentUpdatedAt = Number(globalConfig.systemConfig?.clientVersionUpdatedAt);
     const clientVersionUpdatedAt = resolveClientVersionUpdatedAt(
         clientVersion,

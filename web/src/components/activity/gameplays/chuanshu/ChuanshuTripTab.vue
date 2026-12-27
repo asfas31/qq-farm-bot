@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import type { TravelActivityDto, TravelDogDto, TravelFoodDto, TravelInviteDto, TravelLetterLogDto } from '@/stores/travel'
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { GRAY_FILTER, travelAsset } from './assets'
+import ConfirmModal from '@/components/ConfirmModal.vue'
+import { useModalFocus } from '@/composables/useModalFocus'
+import { travelAsset } from './assets'
 
 const props = defineProps<{
   activity: TravelActivityDto | null
@@ -29,7 +31,6 @@ const emit = defineEmits<{
   'buy-food': [{ goodsId: string, count: number }]
   'invite': [uid: string]
   'accept': [uid: string]
-  'reject': [uid: string]
   'initial': []
   'join': [{ uid: string, inviteCode: string, nickname: string }]
   'unjoin': []
@@ -75,15 +76,14 @@ const restingDog = computed(() => dogs.value.find(dog => isResting(dog) && !dog.
 const runningDogName = computed(() => runningDog.value?.name || trip.value?.dogName || '宠物')
 /** 顶部标题与副标题：直接说清「哪只狗在旅行/在家」，不再出现 90002 这种编号 */
 /**
- * 同行好友：服务端只给人数（TravelData 11.4），名单来自 ListSentInvites 的 state=6 行。
- * 接受邀请的一方常常没有 sent 行，这时只显示「同行中 N 人」。
+ * 同行好友：只认服务端实时下发的当前行程同行名单（TravelData.field 11），双向生效。
+ * 不用好友列表（ListSentInvites）兜底：state=6 是持久结伴标记，单人出行时会误展示。
  */
 const mates = computed(() => props.activity?.invites?.companions ?? [])
-const companionCount = computed(() => props.activity?.invites?.companionCount ?? 0)
-/** 结伴出发：人数 > 0 就算，名单缺失也不影响判断 */
-const isCoop = computed(() => companionCount.value > 0 || mates.value.length > 0)
+const companionCount = computed(() => mates.value.length)
+/** 结伴出发：本次行程的实时同行名单非空才算 */
+const isCoop = computed(() => mates.value.length > 0)
 const crewLabel = computed(() => isCoop.value ? '同行中' : '旅行中')
-const missingMates = computed(() => Math.max(0, companionCount.value - mates.value.length))
 
 /** 未出行时「宠物」栏显示当前选中的那只，出行中显示真正在路上的那只 */
 const selectedDogName = computed(() => dogs.value.find(dog => dog.id === dogId.value)?.name || '—')
@@ -285,7 +285,8 @@ const guardDog = computed(() => {
 function canGuard(dog: TravelDogDto): boolean {
   if (!dog || !dog.unlocked)
     return false
-  if (dog.guarding || dog.busy || isResting(dog) || dog.fatigued)
+  // 实网验证：休息中的狗也能 DeployDog 看家，「不能出游」不等于「不能看护」
+  if (dog.guarding || dog.busy || dog.fatigued)
     return false
   return !guardDog.value
 }
@@ -329,6 +330,11 @@ const buyFoodTarget = computed<TravelFoodDto | null>(() => (
 ))
 const buyCount = ref(1)
 const buyMax = computed(() => Math.max(1, Number(buyFoodTarget.value?.shop?.oneBuyCount) || 99))
+const buyCountClamped = computed({
+  get: () => Math.max(1, Math.min(buyMax.value, Math.floor(Number(buyCount.value) || 1))),
+  set: (value: number) => { buyCount.value = Math.max(1, Math.min(buyMax.value, Math.floor(Number(value) || 1))) },
+})
+watch(buyMax, () => { buyCountClamped.value = buyCountClamped.value })
 const buyTotal = computed(() => (buyFoodTarget.value?.price || 0) * buyCount.value)
 const buyCurrency = computed(() => buyFoodTarget.value?.currency || (buyFoodTarget.value?.shop?.currencyId === '1004' ? '钻石' : '金币'))
 const buyBalance = computed(() => {
@@ -350,11 +356,14 @@ function openBuy(food: TravelFoodDto) {
 function closeBuy() {
   buyTargetId.value = ''
 }
+const buyDialog = ref<HTMLElement | null>(null)
+useModalFocus(() => !!buyFoodTarget.value, buyDialog, closeBuy)
+
 function confirmBuy() {
   const target = buyFoodTarget.value
-  if (!target || !canBuyFood(target) || props.pending?.buyFood)
+  if (!target || !canBuyFood(target) || props.pending?.buyFood || !buyEnough.value)
     return
-  emit('buy-food', { goodsId: String(target.shop?.goodsId), count: buyCount.value })
+  emit('buy-food', { goodsId: String(target.shop?.goodsId), count: buyCountClamped.value })
   closeBuy()
 }
 
@@ -440,23 +449,29 @@ const inviteCode = computed(() => props.activity?.invites.inviteCode ?? '')
 const busy = computed(() => props.pending ?? {})
 
 const friendKeyword = ref('')
-const expanded = ref(false)
 const uidOpen = ref(false)
 const failedAvatars = ref(new Set<string>())
-const VISIBLE_LIMIT = 8
 
 /**
  * 好友状态位：实测 ListSentInvites 的 entry.field 5。
- * 1 可邀请 / 3 好友旅行中 / 4 疲劳中 / 6 已同行（客户端没有静态枚举表，文案硬编码）。
+ * 1 可邀请 / 3 好友旅行中 / 4 疲劳中 / 6 已结伴（客户端没有静态枚举表，文案硬编码）。
+ * 6 不等于「本次行程正在同游」：它是持久结伴关系，是否同行只认实时名单（field 11）。
  */
 const FRIEND_STATE = { INVITABLE: 1, TRAVELING: 3, FATIGUED: 4, COMPANION: 6 }
 
-function inviteState(state: number) {
-  if (state === FRIEND_STATE.COMPANION)
-    return '已同行'
-  if (state === FRIEND_STATE.TRAVELING)
+/** 该好友是否真的在本次行程的实时同行名单里。 */
+function isMate(uid: string | number) {
+  return mates.value.some(mate => String(mate.uid) === String(uid))
+}
+
+function inviteState(row: TravelInviteDto) {
+  if (row.pending)
+    return '已邀请'
+  if (row.state === FRIEND_STATE.COMPANION)
+    return isMate(row.uid) ? '同行中' : '已结伴'
+  if (row.state === FRIEND_STATE.TRAVELING)
     return '旅行中'
-  if (state === FRIEND_STATE.FATIGUED)
+  if (row.state === FRIEND_STATE.FATIGUED)
     return '疲劳中'
   return '不可邀请'
 }
@@ -499,10 +514,6 @@ const filteredRows = computed<TravelInviteDto[]>(() => {
     (row.nickname || '').toLowerCase().includes(keyword) || String(row.uid).includes(keyword)
   ))
 })
-const visibleRows = computed<TravelInviteDto[]>(() => (
-  expanded.value ? filteredRows.value : filteredRows.value.slice(0, VISIBLE_LIMIT)
-))
-const hiddenCount = computed(() => Math.max(0, filteredRows.value.length - visibleRows.value.length))
 
 function markAvatarFailed(uid: string) {
   failedAvatars.value = new Set(failedAvatars.value).add(uid)
@@ -536,8 +547,10 @@ function submitPlace() {
   // 玩具是可选行囊位：没库存时允许不带玩具出发（与自动化的选法一致）
   if (!foodId.value || !dogId.value || running.value || settlePending.value)
     return
-  // 守护与旅行互斥：有狗在看家时必须先收回，否则服务端会直接拒绝
-  if (guardDog.value) {
+  // 守护与旅行只对**同一只狗**互斥：选了别的空闲狗就直接出发，
+  // 不必因为农场有任意一只守护狗就打断用户问「是否收回」。
+  // 保留这个分支是给数据陈旧兜底：刚启用看护、界面还没刷到时下拉里可能仍选中它。
+  if (guardDog.value && guardDog.value.id === dogId.value) {
     recallAsk.value = true
     return
   }
@@ -620,7 +633,6 @@ function submitInvite() {
             <img v-if="mate.avatar" :src="mate.avatar" alt="">
             <template v-else>{{ (mate.nickname || '友').slice(0, 1) }}</template>
           </span>
-          <span v-if="missingMates > 0" class="crew__more">+{{ missingMates }}</span>
         </span>
         <span class="crew__who">{{ isCoop ? `我 + ${companionCount} 位好友` : '只有我' }}</span>
       </div>
@@ -722,8 +734,11 @@ function submitInvite() {
 
     <section v-if="section !== 'coop'" class="picker">
       <header class="picker__head">
-        <h3>准备出发</h3>
-        <span>食物决定去向，玩具影响事件</span>
+        <div>
+          <h3>准备出发</h3>
+          <p>配好食物、玩具与宠物犬，再开始这段旅程。</p>
+        </div>
+        <span class="picker__sequence" aria-hidden="true"><i>食物</i><b>›</b><i>伙伴</i><b>›</b><i>出发</i></span>
       </header>
 
       <div v-if="companion" class="coop">
@@ -836,7 +851,7 @@ function submitInvite() {
       <div class="field">
         <div class="field__head">
           <span class="field__title">宠物犬<em>必选</em></span>
-          <span class="field__hint">空闲狗可点「看护」启用；守护中要先收回才能出游</span>
+          <span class="field__hint">能出游的狗带「加快」加成；休息中的狗也能点「看护」，守护中的要先收回才能出游</span>
         </div>
 
         <div v-if="guardDog" class="guardbar">
@@ -857,7 +872,11 @@ function submitInvite() {
             class="pick pick--dog"
             :class="[
               `pick--${dogTone(dog)}`,
-              { 'pick--on': dogId === dog.id && !dogBlocked(dog).value },
+              {
+                'pick--on': dogId === dog.id && !dogBlocked(dog).value,
+                // 这张卡上有可执行动作（收回 / 启用看护）：按钮用主色，别跟着卡片一起灰
+                'pick--action': dog.guarding || canGuard(dog),
+              },
             ]"
             role="button"
             :tabindex="dogBlocked(dog).value ? -1 : 0"
@@ -870,7 +889,6 @@ function submitInvite() {
                 :src="travelAsset(dog.image)"
                 alt=""
                 loading="lazy"
-                :style="dog.unlocked ? null : { filter: GRAY_FILTER }"
               >
               <span v-else class="pick__art-text">{{ dog.name.slice(0, 1) }}</span>
             </span>
@@ -927,6 +945,7 @@ function submitInvite() {
       <div class="picker__foot">
         <div class="picker__summary">
           <template v-if="selectedFood && selectedDogName !== '—'">
+            <span class="picker__summary-title">本次行囊</span>
             <em class="picker__chip">{{ selectedFood.name }} ×{{ foodCount }}</em>
             <em v-if="selectedToy" class="picker__chip">{{ selectedToy.name }}</em>
             <em v-else class="picker__chip picker__chip--muted">不带玩具</em>
@@ -941,7 +960,8 @@ function submitInvite() {
           :disabled="running || settlePending || busy.place || !foodId || !dogId"
           @click="submitPlace"
         >
-          {{ running ? `${runningDogName}旅途中，等待归家` : settlePending ? '先领取游历结算' : busy.place ? '出发中…' : '出发旅行' }}
+          <span class="i-carbon-send text-base" aria-hidden="true" />
+          {{ running ? `${runningDogName}旅途中，等待归家` : settlePending ? '先领取游历结算' : busy.place ? '出发中…' : '确认出发' }}
         </button>
       </div>
     </section>
@@ -989,10 +1009,7 @@ function submitInvite() {
                 >
                   {{ running ? '行程中' : '去准备' }}
                 </button>
-                <button type="button" class="mini" :disabled="busy.refuse" @click="emit('reject', String(row.uid))">
-                  忽略
-                </button>
-              </div>
+                  </div>
             </li>
           </ul>
           <p v-else class="empty-line">
@@ -1052,9 +1069,9 @@ function submitInvite() {
           </div>
 
           <template v-else>
-            <ul v-if="visibleRows.length" class="people">
+            <ul v-if="filteredRows.length" class="people">
               <li
-                v-for="row in visibleRows"
+                v-for="row in filteredRows"
                 :key="row.uid"
                 class="person"
                 :class="{ 'person--busy': row.state === FRIEND_STATE.TRAVELING }"
@@ -1078,7 +1095,7 @@ function submitInvite() {
                   </small>
                 </div>
                 <button
-                  v-if="row.state === FRIEND_STATE.INVITABLE"
+                  v-if="row.state === FRIEND_STATE.INVITABLE && !row.pending"
                   type="button"
                   class="mini mini--primary mini--invite"
                   :disabled="inviteBlocked()"
@@ -1087,6 +1104,13 @@ function submitInvite() {
                 >
                   {{ busy.invite ? '邀请中…' : '邀请同游' }}
                 </button>
+                <span
+                  v-else-if="row.pending"
+                  class="person__state person__state--pending"
+                  title="邀请已发出，等待好友响应；对方接受后本次行程才会计入同行"
+                >
+                  已邀请
+                </span>
                 <span
                   v-else-if="row.state === FRIEND_STATE.TRAVELING"
                   class="person__state person__state--busy"
@@ -1100,8 +1124,12 @@ function submitInvite() {
                 >
                   疲劳中
                 </span>
-                <span v-else class="person__state person__state--done">
-                  {{ inviteState(row.state) }}
+                <span
+                  v-else
+                  class="person__state person__state--done"
+                  :title="isMate(row.uid) ? '正在与你同游本次行程' : '已接受过同游邀请，成为结伴好友，本活动内不可重复邀请'"
+                >
+                  {{ inviteState(row) }}
                 </span>
               </li>
             </ul>
@@ -1111,15 +1139,6 @@ function submitInvite() {
             <p v-else class="empty-line">
               好友列表为空，可用右上角「按 uid」邀请
             </p>
-
-            <button
-              v-if="!expanded && hiddenCount > 0"
-              type="button"
-              class="company__more"
-              @click="expanded = true"
-            >
-              展开其余 {{ hiddenCount }} 位
-            </button>
           </template>
         </div>
       </div>
@@ -1127,10 +1146,11 @@ function submitInvite() {
 
     <!-- 行囊里已解锁但库存为 0 的食物：点卡片弹出购买框（BuyGoods） -->
     <Teleport to="body">
-      <div v-if="buyFoodTarget" class="ask" @click.self="closeBuy">
-        <div class="buy" role="dialog" aria-modal="true" aria-label="购买行囊食物">
-          <button type="button" class="buy__close" aria-label="关闭" @click="closeBuy">×</button>
-          <h3 class="buy__title">购买</h3>
+      <div v-if="buyFoodTarget" class="ask ask--purchase" @click.self="closeBuy">
+        <section ref="buyDialog" class="buy" role="dialog" aria-modal="true" aria-labelledby="travel-buy-title" tabindex="-1">
+          <button type="button" class="buy__close" aria-label="关闭购买窗口" :disabled="busy.buyFood" @click="closeBuy">×</button>
+          <div class="buy__eyebrow">宠物旅行 · 行囊补给</div>
+          <h3 id="travel-buy-title" class="buy__title">补充旅行食物</h3>
           <div class="buy__item">
             <span class="buy__art">
               <img v-if="buyFoodTarget.image" :src="travelAsset(buyFoodTarget.image)" alt="">
@@ -1145,7 +1165,7 @@ function submitInvite() {
             <button type="button" :disabled="buyCount <= 1" @click="buyCount = Math.max(1, buyCount - 1)">−</button>
             <span class="buy__track">
               <input
-                v-model.number="buyCount"
+                v-model.number="buyCountClamped"
                 type="range"
                 min="1"
                 :max="buyMax"
@@ -1173,29 +1193,24 @@ function submitInvite() {
             :disabled="!buyEnough || busy.buyFood"
             @click="confirmBuy"
           >
-            {{ busy.buyFood ? '购买中…' : (!buyEnough ? `${buyCurrency}不足` : '购买并放入') }}
+            {{ busy.buyFood ? '购买中…' : (!buyEnough ? `${buyCurrency}不足` : '确认购买') }}
           </button>
-        </div>
+        </section>
       </div>
     </Teleport>
 
-    <!-- 出发前有狗在看家：先确认收回（守护与旅行互斥） -->
-    <Teleport to="body">
-      <div v-if="recallAsk" class="ask" @click.self="cancelRecall">
-        <div class="ask__card" role="dialog" aria-modal="true" aria-label="收回看家的狗狗">
-          <h3>提示</h3>
-          <p>是否收回当前看家的狗狗？</p>
-          <div class="ask__foot">
-            <button type="button" class="ask__cancel" @click="cancelRecall">
-              取消
-            </button>
-            <button type="button" class="ask__ok" @click="confirmRecall">
-              确认
-            </button>
-          </div>
-        </div>
-      </div>
-    </Teleport>
+    <!-- 出发前有狗在看家：使用项目通用确认弹窗，并明确实际动作。 -->
+    <ConfirmModal
+      :show="recallAsk"
+      title="收回看护并出发？"
+      :message="`将先收回 ${guardDog?.name || '看护中的宠物犬'}，然后让 ${dogs.find(dog => dog.id === dogId)?.name || '选中的宠物犬'} 开始旅行。`"
+      confirm-text="收回并出发"
+      cancel-text="再想想"
+      type="primary"
+      @confirm="confirmRecall"
+      @cancel="cancelRecall"
+      @close="cancelRecall"
+    />
   </div>
 </template>
 
@@ -1722,28 +1737,51 @@ function submitInvite() {
 }
 .picker,
 .company {
-  padding: 16px;
+  padding: clamp(14px, 2.2vw, 22px);
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-card);
   background: var(--ui-surface-solid);
   box-shadow: var(--ui-shadow-sm);
 }
+.picker {
+  --picker-accent: var(--ui-primary);
+  --picker-accent-soft: color-mix(in srgb, var(--ui-primary) 10%, var(--ui-surface-solid));
+}
 .picker__head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
+  gap: 16px;
+  margin-bottom: 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--ui-border);
 }
 .picker__head h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 700;
   color: var(--ui-ink);
 }
-.picker__head span {
+.picker__head p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ui-muted);
+}
+.picker__sequence {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
   font-size: 11px;
+  color: var(--ui-muted);
+}
+.picker__sequence i {
+  font-style: normal;
+}
+.picker__sequence b {
   color: var(--ui-subtle);
+  font-weight: 500;
 }
 .coop {
   display: flex;
@@ -1886,7 +1924,8 @@ function submitInvite() {
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
 }
-.pick:hover:not(:disabled):not(.pick--off) {
+/* 只有「能选中」的卡才给抬升反馈；未获得/休息/旅行中/守护中都不该看起来可点 */
+.pick:hover:not(.pick--off):not(.pick--lock):not(.pick--rest):not(.pick--trip):not(.pick--guard) {
   border-color: var(--ui-border-strong);
   transform: translateY(-1px);
 }
@@ -1895,26 +1934,62 @@ function submitInvite() {
   background: color-mix(in srgb, var(--chuanshu-accent-soft) 68%, var(--ui-surface-solid));
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--chuanshu-accent) 18%, transparent);
 }
-.pick--off {
-  cursor: not-allowed;
-  background: var(--ui-surface-soft);
-}
-/* 没库存 / 未解锁：整卡灰掉，和游戏里一致的置灰态 */
-.pick--off .pick__art,
-.pick--off .pick__body {
-  filter: grayscale(1);
-  opacity: 0.55;
-}
 .pick__stock {
   color: var(--ui-muted);
 }
-/* 未获得：唯一使用灰图/灰字的态 */
-.pick--lock {
+
+/* ─── 不可选：全站一套灰阶 ─────────────────────────────────────────────
+   触发条件不同但视觉必须一致：未解锁（食物 Lv 不够）、无库存（玩具 0）、
+   未获得（狗没激活）、休息/疲劳（狗不能出游）。
+   以前是两套写法：物品卡用「浅底 + 实线边框 + 内容灰度」，狗卡（.pick--lock）
+   用「整卡 opacity .5 + 虚线边」，整卡降透明把边框一起吃掉。
+   现在统一成浅底 + 实线弱边框 + 灰图 + 弱化文字，整卡不降透明；
+   能点动的按钮由 .pick__guard 单独给实心主色，不跟着卡片变灰。 */
+.pick--off,
+.pick--lock,
+.pick--rest {
   cursor: not-allowed;
-  border-style: dashed;
+  background: var(--ui-surface-soft);
+  border: 1px solid var(--ui-border);
+  border-style: solid;
+  opacity: 1;
+  box-shadow: none;
+  transform: none;
 }
-.pick--lock .pick__body b {
+/* 图灰程度：彻底不可用 = 全灰；休息/疲劳仍能看护 = 轻灰，别做得像报废 */
+.pick--off .pick__art img,
+.pick--lock .pick__art img {
+  filter: grayscale(1);
+  opacity: 0.5;
+}
+.pick--lock .pick__art img {
+  opacity: 0.45;
+}
+.pick--off .pick__art,
+.pick--lock .pick__art {
+  background: color-mix(in srgb, var(--ui-border) 30%, var(--ui-surface-soft));
+}
+/* 文字只弱化、不发糊：用 color 而不是整块 filter，徽章还得读得出来 */
+.pick--off .pick__body,
+.pick--lock .pick__body {
+  opacity: 0.75;
+}
+.pick--off .pick__body b,
+.pick--lock .pick__body b,
+.pick--off .pick__body small,
+.pick--lock .pick__body small {
   color: var(--ui-subtle);
+}
+/* 未获得的徽章也别留彩色，跟灰阶卡面统一；灰底上给白底+描边才看得清 */
+.pick--lock .pick__badges em,
+.pick--lock .pick__skills em {
+  filter: grayscale(1);
+  opacity: 0.85;
+}
+.pick--lock .badge--lock {
+  color: var(--ui-muted);
+  background: var(--ui-surface-solid);
+  border: 1px solid var(--ui-border);
 }
 /* 旅行中：蓝色，图片保持彩色 */
 .pick--trip {
@@ -1935,13 +2010,15 @@ function submitInvite() {
   border-color: color-mix(in srgb, #b4762b 44%, var(--ui-border));
   background: color-mix(in srgb, #b4762b 10%, var(--ui-surface-solid));
 }
-/* 待结算 / 疲劳：中性但不用灰图 */
-.pick--rest {
-  cursor: not-allowed;
-  background: var(--ui-surface-soft);
+/* 休息 / 疲劳：不能出游，但仍能「启用看护」。卡壳已跟不可选统一（灰底 + 实线），
+   这里只把图轻灰、正文保持正常对比 —— 倒计时要读得清，按钮也不能像禁用。 */
+.pick--rest .pick__art img {
+  filter: grayscale(0.72);
+  opacity: 0.78;
 }
-.pick--rest .pick__art {
-  opacity: 0.85;
+/* 卡上有可执行动作时，hover 用主色边框，提示「这里能操作」 */
+.pick--action:hover {
+  border-color: color-mix(in srgb, var(--chuanshu-accent) 42%, var(--ui-border));
 }
 .pick__art {
   position: relative;
@@ -2040,36 +2117,46 @@ function submitInvite() {
   color: var(--ui-subtle);
   background: var(--ui-surface-soft);
 }
-.pick__recall {
-  flex: none;
-  padding: 3px 9px;
-  border: 1px solid color-mix(in srgb, #b4762b 42%, transparent);
-  border-radius: 999px;
-  font-size: 10px;
-  color: #b4762b;
-  background: transparent;
-  cursor: pointer;
-}
-.pick__recall:hover:not(:disabled) {
-  background: color-mix(in srgb, #b4762b 12%, transparent);
-}
+/* 「收回 / 启用看护」是与卡片状态解耦的独立操作：默认主色实心，
+   卡片背景再暗也不会把按钮带灰 —— 把「状态灰」和「按钮灰」分开。 */
+.pick__recall,
 .pick__guard {
   flex: none;
-  padding: 3px 10px;
-  border: 1px solid color-mix(in srgb, var(--chuanshu-accent) 46%, transparent);
+  padding: 4px 11px;
   border-radius: 999px;
   font-size: 10px;
-  color: var(--chuanshu-accent);
-  background: transparent;
+  font-weight: 600;
+  line-height: 16px;
   cursor: pointer;
+  transition: background 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, color 0.15s ease;
+}
+.pick__recall {
+  border: 1px solid color-mix(in srgb, #b4762b 52%, transparent);
+  color: #b4762b;
+  background: color-mix(in srgb, #b4762b 13%, var(--ui-surface-solid));
+}
+.pick__recall:hover:not(:disabled) {
+  background: color-mix(in srgb, #b4762b 22%, var(--ui-surface-solid));
+  box-shadow: 0 2px 8px color-mix(in srgb, #b4762b 24%, transparent);
+  transform: translateY(-1px);
+}
+.pick__guard {
+  border: 1px solid color-mix(in srgb, var(--chuanshu-accent) 52%, transparent);
+  color: var(--chuanshu-accent);
+  background: color-mix(in srgb, var(--chuanshu-accent) 13%, var(--ui-surface-solid));
 }
 .pick__guard:hover:not(:disabled) {
-  background: var(--chuanshu-accent-soft);
+  background: color-mix(in srgb, var(--chuanshu-accent) 22%, var(--ui-surface-solid));
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--chuanshu-accent) 26%, transparent);
+  transform: translateY(-1px);
 }
 .pick__guard:disabled,
 .pick__recall:disabled {
   color: var(--ui-subtle);
   border-color: var(--ui-border);
+  background: var(--ui-surface-soft);
+  box-shadow: none;
+  transform: none;
   cursor: not-allowed;
 }
 .portion {
@@ -2207,12 +2294,12 @@ function submitInvite() {
   justify-content: space-between;
   gap: 12px;
   margin-top: 4px;
-  padding: 9px 10px 9px 14px;
-  border: 1px solid color-mix(in srgb, var(--chuanshu-accent) 26%, transparent);
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--ui-surface, #fff) 90%, transparent);
-  backdrop-filter: blur(10px);
-  box-shadow: 0 10px 30px rgba(31, 41, 51, 0.16);
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--ui-primary) 24%, var(--ui-border));
+  border-radius: var(--ui-radius-card);
+  background: color-mix(in srgb, var(--ui-surface-solid) 94%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--ui-shadow-md);
 }
 .picker__summary {
   display: flex;
@@ -2253,9 +2340,23 @@ function submitInvite() {
   font-size: 13px;
   font-weight: 600;
   color: #fff;
-  background: var(--chuanshu-accent);
+  background: var(--ui-primary);
   cursor: pointer;
   transition: filter 0.16s ease, transform 0.16s ease;
+}
+.picker__summary-title {
+  width: 100%;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--ui-muted);
+}
+.picker__go {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+  padding-inline: 20px;
 }
 .picker__go:hover:not(:disabled) {
   filter: brightness(1.06);
@@ -2355,6 +2456,11 @@ function submitInvite() {
   margin: 0;
   padding: 0;
   list-style: none;
+  /* 好友 / 邀请一多就撑高整页：列表自己滚，页面高度不随人数变化。 */
+  max-height: clamp(220px, 40vh, 400px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 .person {
   display: flex;
@@ -2416,6 +2522,16 @@ function submitInvite() {
 }
 .person__state--done {
   color: var(--ui-primary);
+}
+/* 已邀请待响应：和「可邀请」明显区分，提示邀请已发出但还没结伴 */
+.person__state--pending {
+  flex: none;
+  padding: 3px 9px;
+  border: 1px dashed var(--ui-border);
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: var(--ui-muted);
+  white-space: nowrap;
 }
 .person__state--busy {
   flex: none;
@@ -2545,76 +2661,174 @@ function submitInvite() {
 .company__input:focus {
   border-color: color-mix(in srgb, var(--chuanshu-accent) 52%, var(--ui-border));
 }
-.company__more {
-  width: 100%;
-  margin-top: 7px;
-  padding: 6px 0;
-  border: 1px dashed var(--ui-border);
-  border-radius: 9px;
-  font-size: 11px;
-  color: var(--ui-muted);
-  background: transparent;
-  cursor: pointer;
-}
-.company__more:hover {
-  color: var(--ui-ink);
-  border-color: var(--ui-border-strong);
-}
 
-/* 收回确认弹窗：Teleport 到 body，用固定色 */
+/* 弹窗沿用项目通用表面、主题色和模糊遮罩，区别只由内容层级表达。 */
 .ask {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: 10060;
   display: grid;
   place-items: center;
   padding: 18px;
-  background: rgb(28 20 12 / 52%);
-  backdrop-filter: blur(2px);
+  background: rgb(15 23 42 / 42%);
+  backdrop-filter: blur(6px);
 }
-.ask__card {
-  width: min(340px, 100%);
-  padding: 18px 20px 16px;
-  border: 1px solid #e6d0ab;
-  border-radius: 16px;
-  background: linear-gradient(180deg, #fffdf6, #fbf1dd);
-  box-shadow: 0 20px 52px rgb(40 26 10 / 32%);
-  text-align: center;
+.ask--purchase {
+  z-index: 10055;
 }
-.ask__card h3 {
-  margin: 0 0 10px;
-  padding-bottom: 9px;
-  border-bottom: 1px dashed #e3cfae;
-  font-size: 14px;
-  font-weight: 700;
-  color: #7a5230;
+.buy {
+  position: relative;
+  width: min(420px, 100%);
+  max-height: min(88vh, 680px);
+  overflow-y: auto;
+  padding: 24px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-lg);
+  color: var(--text-1);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-xl);
 }
-.ask__card p {
-  margin: 0 0 16px;
-  font-size: 13px;
-  color: #5b4a33;
+.buy__eyebrow {
+  margin: 0 38px 5px 0;
+  color: var(--theme-primary);
+  font-size: 11px;
+  font-weight: 650;
 }
-.ask__foot {
-  display: flex;
-  gap: 10px;
-}
-.ask__foot button {
-  flex: 1;
-  padding: 8px 0;
-  border-radius: 999px;
-  font-size: 12.5px;
-  font-weight: 600;
+.buy__close {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-sm);
+  font-size: 20px;
+  line-height: 1;
+  color: var(--text-2);
+  background: var(--surface-2);
   cursor: pointer;
 }
-.ask__cancel {
-  border: 1px solid #dcc6a2;
-  color: #7a5230;
-  background: #fffaf0;
+.buy__close:hover { color: var(--text-1); }
+.buy__close:focus-visible,
+.buy__stepper button:focus-visible,
+.buy__max:focus-visible,
+.buy__ok:focus-visible,
+.pick__buy:focus-visible,
+.picker__go:focus-visible {
+  outline: 2px solid var(--theme-primary);
+  outline-offset: 2px;
 }
-.ask__ok {
-  border: 1px solid #6fae4f;
+.buy__title {
+  margin: 0 38px 18px 0;
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--text-1);
+}
+.buy__item {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+.buy__art {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 56px;
+  height: 56px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-sm);
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--theme-primary);
+  background: var(--surface-1);
+  overflow: hidden;
+}
+.buy__art img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.buy__meta { min-width: 0; }
+.buy__meta b { font-size: 14px; color: var(--text-1); }
+.buy__meta p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.buy__stepper {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 18px 0 12px;
+}
+.buy__stepper button {
+  flex: none;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--r-sm);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-1);
+  background: var(--surface-1);
+  cursor: pointer;
+}
+.buy__stepper button:disabled {
+  color: var(--text-3);
+  background: var(--surface-2);
+  cursor: not-allowed;
+}
+.buy__stepper .buy__max { font-size: 12px; }
+.buy__track { flex: 1; display: flex; align-items: center; }
+.buy__track input { width: 100%; accent-color: var(--theme-primary); }
+.buy__sum {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 0;
+  border-top: 1px solid var(--surface-border);
+  font-size: 13px;
+  color: var(--text-2);
+}
+.buy__sum b { color: var(--text-1); font-size: 14px; }
+.buy__price {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  color: var(--text-1);
+}
+.buy__balance {
+  margin: 0 0 16px;
+  font-size: 12px;
+  text-align: right;
+  color: var(--text-2);
+}
+.buy__balance--low { color: var(--color-danger, #c2413b); }
+.buy__ok {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: var(--r-sm);
+  font-size: 14px;
+  font-weight: 650;
   color: #fff;
-  background: linear-gradient(180deg, #8ecb62, #66a844);
+  background: var(--theme-primary);
+  cursor: pointer;
+}
+.buy__ok:hover:not(:disabled) { filter: brightness(1.06); }
+.buy__ok:disabled {
+  color: var(--text-3);
+  background: var(--surface-2);
+  cursor: not-allowed;
 }
 
 /* 食物卡片：左侧选中区 + 右侧常驻「购买」按钮 */
@@ -2816,9 +3030,35 @@ function submitInvite() {
   box-shadow: none;
   cursor: not-allowed;
 }
+@media (max-width: 720px) {
+  .picker__head {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .picker__foot {
+    bottom: 6px;
+    align-items: stretch;
+    flex-direction: column;
+    padding: 12px;
+  }
+  .picker__summary {
+    gap: 6px;
+  }
+  .picker__go {
+    width: 100%;
+    min-height: 46px;
+  }
+}
 @media (max-width: 400px) {
   .buy {
     padding: 20px 14px 16px;
+  }
+  .buy__stepper {
+    gap: 5px;
+  }
+  .buy__stepper button {
+    min-width: 38px;
   }
 }
 </style>

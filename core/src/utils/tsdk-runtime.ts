@@ -10,11 +10,18 @@ const { CONFIG } = require('../config/config');
 const { ensureDataDir, getResourcePath } = require('../config/runtime-paths');
 const { log, logWarn } = require('./utils');
 
-const TSDK_VERSION = 'v3.9.0.1794737607';
-const TSDK_SHA256 = 'ab6eb0f0ee86ce8984b0c37a481ff51e7722961ff0b50a9f91e2fa9ff351ce74';
+// 两端各自下发独立构建：
+//   QQ   v3.9.0.1798110877 / 160939 B / a7b1934b…（2026-12-25 10:06，QQEX 农场小程序
+//        解包目录 %APPDATA%\QQEX\miniapp\temps\miniapp_src\1112386029_3_bffb0f67eadd8a6c96f0570d5aaf6259\tsdk\tsdk.wasm，
+//        同目录 game.js 内的版本串即 v3.9.0.1798110877，对应客户端 1.18.3.29_20261223）
+//   微信  v3.9.0.1798110183 / 160949 B / 1e4294c2…（2026-12-25 第 99 包 game.js + tsdk/tsdk.wasm，客户端 1.18.3.29_20261223）
+// 二进制与版本号必须成对换：version 会被写进 wasm 内部再上报，
+// 只改其一会让 ACE 初始化直接失败。
+const TSDK_VERSION = 'v3.9.0.1798110877';
+const TSDK_SHA256 = 'a7b1934b07b296304831e085470d7ee358a21b256d0331b727b15c468c025422';
 const TSDK_BUILDS = Object.freeze({
     qq: { file: 'tsdk.wasm', version: TSDK_VERSION, sha256: TSDK_SHA256 },
-    wx: { file: 'tsdk-wx.wasm', version: 'v3.9.0.1794837963', sha256: 'd14a4f5d59c8a27128019dbad25fe3cd3d5243dfc389eb9bcbb345efb1cebc9a' },
+    wx: { file: 'tsdk-wx.wasm', version: 'v3.9.0.1798110183', sha256: '1e4294c22c8944ac2adf245acfc73636caa36d4edf463b0f92def736989c4aa6' },
 });
 const MINI_PROGRAM_APP_IDS = Object.freeze({
     qq: '1112386029',

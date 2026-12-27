@@ -4,12 +4,18 @@ export interface RanchFriend {
     gid: number;
     name: string;
     avatarUrl: string;
+    /** 好友的牧场等级（GameFriend field 25，实测与 EnterHomesteadReply.basic.big_farm_level 一致）；0 表示未下发。 */
+    bigFarmLevel: number;
     canSteal: boolean;
     canHelp: boolean;
+    /** 服务端按当前账号给出的可帮生产标记，与可偷/可清理是彼此独立的判据。 */
     canMidwife: boolean;
+    /** 今日还能偷几批产物；0 表示偷取次数已用完。 */
     stealLotCount: number;
-    helpCount: number;
+    /** 今日可帮生产的次数；0 表示次数已用完。 */
     midwifeCount: number;
+    /** 今日已帮忙次数（清理蚊子等），用于界面上说明还能帮几次。 */
+    helpCount: number;
     statusAtMs: number;
 }
 
@@ -28,7 +34,7 @@ let cache: (RosterScope & { friends: RanchFriend[]; expiresAt: number }) | null 
 let sync: (RosterScope & { offset: number; friends: Map<number, RanchFriend> }) | null = null;
 
 // 实包核对：can_steal 按当前账号计算，偷过后变为 false；can_help 排除当前账号自己投放的蚊子。
-function farmStatus(status: any, statusAtMs: number): Omit<RanchFriend, 'gid' | 'name' | 'avatarUrl'> {
+function farmStatus(status: any, statusAtMs: number): Omit<RanchFriend, 'gid' | 'name' | 'avatarUrl' | 'bigFarmLevel'> {
     return {
         canSteal: status.can_steal, stealLotCount: status.steal_lot_count,
         canHelp: status.can_help, helpCount: status.help_count,
@@ -58,12 +64,19 @@ export async function refreshRanchFriendStatus(friends: RanchFriend[], start: nu
     const statusAtMs = Date.now();
     for (const row of rows) {
         const friend = byGid.get(toNum(row.gid));
-        if (friend && row.big_farm_status) Object.assign(friend, farmStatus(row.big_farm_status, statusAtMs));
+        if (!friend) continue;
+        if (row.big_farm_status) Object.assign(friend, farmStatus(row.big_farm_status, statusAtMs));
+        const level = toNum(row.big_farm_level);
+        if (level > 0) friend.bigFarmLevel = level;
     }
     return [...byGid.keys()];
 }
 
 // 调用方持有牧场场景任务。同步分批保留进度，让路后从下一批继续。
+/**
+ * fresh 为真时跳过缓存并重新同步：界面要的是当前状态，缓存里的偷取/帮忙次数可能已经过期。
+ * 巡查仍然用缓存，避免每次判定都重拉整份名单。
+ */
 export async function getRanchFriendList(checkpoint?: (completedBatch: boolean) => void, fresh = false): Promise<RanchFriend[]> {
     const state = getUserState();
     if (state.globalSceneId !== 2) throw error('RANCH_SCENE_REQUIRED', '同步好友需要先进入牧场场景');
@@ -93,6 +106,7 @@ export async function getRanchFriendList(checkpoint?: (completedBatch: boolean) 
                 gid,
                 name: friend.name.trim() || friend.remark.trim() || `GID:${gid}`,
                 avatarUrl: friend.avatar_url.trim(),
+                bigFarmLevel: Math.max(0, toNum(friend.big_farm_level) || 0),
                 ...farmStatus(friend.big_farm_status, statusAtMs),
             });
         }

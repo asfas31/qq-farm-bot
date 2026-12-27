@@ -33,7 +33,10 @@ export interface YshfCatalogEntry {
   price: string
   status: number
   limit: string
-  exchangedToday: string
+  /** 累计已兑换次数（cmd 97 field 6）；剩余 = limit − exchanged。 */
+  exchanged: string
+  /** 剩余可兑换次数，后端按 limit − exchanged 算好下发，界面只认这个。 */
+  remaining: string
   image: string
   exchangeable: boolean
 }
@@ -52,6 +55,14 @@ export interface YshfFriendShop {
   quotaUsed: string
   canSell: boolean | null
   unlimited: boolean
+  /** 是否拿到对方当天的分享标识。false = 只能看价、卖不进去（2026-11-28 起服务端校验）。 */
+  shareKeyKnown: boolean
+  /** 该铺子今天落盘的分享标识（自己那条也会下发，方便对照别人贴进来的链接）。 */
+  shareKey: string
+  /** 铺子来源：own=本人 / friend=本账号好友 / panel=其它账号好友 / manual=手填 GID。 */
+  via?: string
+  /** 来源账号名（via=panel 时用于标注其它号好友）。 */
+  panelAccount?: string
 }
 
 export interface YshfRecord {
@@ -65,13 +76,18 @@ export interface YshfRecord {
   commission: string
 }
 
+export interface YshfRules {
+  title: string
+  paragraphs: string[]
+}
+
 export interface YshfActivity {
   groupId: string
   activityId: string
   name: string
   startTime: number | null
   endTime: number | null
-  rules: string[]
+  rules: YshfRules
   active: boolean
   serverTime: string
   shop: {
@@ -94,7 +110,7 @@ export interface YshfActivity {
   commission: { pending: string, claimable: boolean, flag: string }
   balanceError: string
   balanceStale: boolean
-  daily: { dateKey: string, seedClaimed: boolean, shared: boolean, sharedToday: boolean }
+  daily: { dateKey: string, seedClaimed: boolean, shared: boolean, sharedToday: boolean, shareKeySaved: boolean }
   actions: {
     claimSeed: YshfAction
     sell: YshfAction
@@ -152,6 +168,40 @@ function normalizeItem(value: unknown): { id: string, name: string, image: strin
   const item = record(value)
   return { id: text(item.id, item.item_id), name: text(item.name), image: text(item.image) }
 }
+/** 后端 activity.extra 解析成 { title, paragraphs }，旧后端也可能直接下发字符串或数组。 */
+function normalizeRules(value: unknown): YshfRules {
+  const collect = (input: unknown, output: string[]) => {
+    if (typeof input === 'string') {
+      const line = input.trim()
+      if (line) output.push(line)
+      return
+    }
+    if (Array.isArray(input)) {
+      input.forEach(entry => collect(entry, output))
+      return
+    }
+    if (isRecord(input)) {
+      Object.values(input).forEach(entry => collect(entry, output))
+    }
+  }
+  if (isRecord(value)) {
+    const paragraphs: string[] = []
+    collect(value.paragraphs ?? value.txt ?? value.lines, paragraphs)
+    if (!paragraphs.length) {
+      const rest = { ...value }
+      delete rest.title
+      collect(rest, paragraphs)
+    }
+    return {
+      title: text(value.title),
+      paragraphs: Array.from(new Set(paragraphs)),
+    }
+  }
+  const paragraphs: string[] = []
+  collect(value, paragraphs)
+  return { title: '', paragraphs: Array.from(new Set(paragraphs)) }
+}
+
 function normalizeCatalogEntry(entry: Record<string, any>): YshfCatalogEntry {
   return {
     index: finiteNumber(entry.index),
@@ -161,7 +211,9 @@ function normalizeCatalogEntry(entry: Record<string, any>): YshfCatalogEntry {
     price: text(entry.price),
     status: finiteNumber(entry.status),
     limit: text(entry.limit),
-    exchangedToday: text(entry.exchangedToday, entry.exchanged_today, '0'),
+    exchanged: text(entry.exchanged, entry.exchangedToday, entry.exchanged_today, '0'),
+    // 旧后端没有 remaining 时退化成 limit，避免界面显示 0。
+    remaining: text(entry.remaining, entry.remainingCount, entry.remaining_count, '') || text(entry.limit),
     image: text(entry.image),
     // 后端没带 exchangeable 时按可兑处理，价格够不够由渲染层再判一次。
     exchangeable: entry.exchangeable === null || entry.exchangeable === undefined
@@ -188,10 +240,7 @@ function normalizeActivity(value: unknown): YshfActivity | null {
     name: text(raw.name, '以薯换福'),
     startTime: toMs(raw.startTime ?? raw.start_time),
     endTime: toMs(raw.endTime ?? raw.end_time),
-    rules: Array.isArray(raw.rules) ? raw.rules.map((r: any) => text(r)).filter(Boolean)
-      : raw.rules && typeof raw.rules === 'object'
-        ? [text((raw.rules as any).title), ...(Array.isArray((raw.rules as any).paragraphs) ? (raw.rules as any).paragraphs.map((r: any) => text(r)) : [])].filter(Boolean)
-        : text(raw.rules).split(/\n+/).map(s => s.trim()).filter(Boolean),
+    rules: normalizeRules(raw.rules),
     active: bool(raw.active),
     serverTime: text(raw.serverTime, raw.server_time),
     shop: {
@@ -224,6 +273,8 @@ function normalizeActivity(value: unknown): YshfActivity | null {
       seedClaimed: bool(daily.seedClaimed, daily.seed_claimed),
       shared: bool(daily.shared),
       sharedToday: bool(daily.sharedToday, daily.shared_today, daily.quoteGeneratedToday, daily.quote_generated_today),
+      // 今天这串分享标识是否已落盘。false 时即使已分享也允许再点一次补标识（只有标识、无奖励）。
+      shareKeySaved: bool(daily.shareKeySaved, daily.share_key_saved),
     },
     actions: {
       claimSeed: normalizeAction(actions, 'claimSeed'),
@@ -263,41 +314,6 @@ export const useYishuHuanfuStore = defineStore('yishuhuanfu', () => {
   const recordsAccountId = ref('')
   const friendsAccountId = ref('')
 
-  /**
-   * 请求冷却：网关是单连接复用 + 后端全局串行锁，面板连点只会把请求叠进同一条队列，
-   * 结果全都撞在超时上。冷却期内直接在前端拦下，并把剩余秒数暴露给按钮做倒计时。
-   */
-  const COOLDOWN_SECONDS = 6
-  const cooldownUntil = ref(0)
-  const cooldownLeft = ref(0)
-  let cooldownTimer: ReturnType<typeof setInterval> | null = null
-
-  function stopCooldownTimer() {
-    if (cooldownTimer) {
-      clearInterval(cooldownTimer)
-      cooldownTimer = null
-    }
-  }
-  function tickCooldown() {
-    const left = Math.max(0, Math.ceil((cooldownUntil.value - Date.now()) / 1000))
-    cooldownLeft.value = left
-    if (left <= 0) {
-      cooldownUntil.value = 0
-      stopCooldownTimer()
-    }
-  }
-  /** 记一次冷却：默认 6 秒，失败时给更长的退避。 */
-  function startCooldown(seconds = COOLDOWN_SECONDS) {
-    cooldownUntil.value = Date.now() + seconds * 1000
-    tickCooldown()
-    if (!cooldownTimer) cooldownTimer = setInterval(tickCooldown, 250)
-  }
-  function inCooldown(): boolean {
-    if (cooldownUntil.value <= Date.now()) return false
-    tickCooldown()
-    return true
-  }
-
   const walletKnown = computed(() => {
     const value = state.value
     if (!value) return false
@@ -333,7 +349,7 @@ export const useYishuHuanfuStore = defineStore('yishuhuanfu', () => {
     accountId = ''
   }
 
-  async function load(id: string, force = false, silent = false) {
+  async function load(id: string, force = false) {
     const targetId = String(id || '').trim()
     if (!targetId) return false
     if (targetId !== accountId) {
@@ -342,39 +358,27 @@ export const useYishuHuanfuStore = defineStore('yishuhuanfu', () => {
     }
     const gen = generation
     if (loading.value) return false
-    // 冷却期内不发请求：连点会把同一条网关连接排满，最终全部超时。
-    if (inCooldown()) {
-      if (!silent) error.value = `请等待 ${cooldownLeft.value} 秒后再刷新`
-      return false
-    }
     loading.value = true
     try {
-      const { data } = await api.get(ACTIVITY_API, { headers: headers(targetId), timeout: 25000 } as any)
+      const { data } = await api.get(ACTIVITY_API, { headers: headers(targetId) })
       if (!isCurrent(targetId, gen) || !data?.ok) return false
-      state.value = normalizeActivity(responsePayload(data.data))
+      const incoming = normalizeActivity(responsePayload(data.data))
+      // 快照不携带 cmd 97 目录：保留上一次已加载的真实档位，避免轮询把目录闪回骨架。
+      if (incoming && catalog.value.length && catalogAccountId.value === targetId) {
+        incoming.catalog = catalog.value
+        incoming.catalogLoaded = true
+      }
+      state.value = incoming
       needsRefresh.value = false
       // 快照里的目录只是骨架，进入页面后再单独拉一次真实档位与限购。
-      // 网关是单连接复用、后端又有全局串行锁：三个补数请求必须串行。
-      // 并发会让它们挤在同一条连接里互相排队，叠到前端超时。
-      void (async () => {
-        if (force || (!catalog.value.length && catalogAccountId.value !== targetId))
-          await loadCatalog(targetId)
-        await loadShop(targetId)
-        await loadRecords(targetId)
-      })()
+      if (force || (!catalog.value.length && catalogAccountId.value !== targetId))
+        void loadCatalog(targetId)
+      void loadShop(targetId)
+      void loadRecords(targetId)
       return true
     }
     catch (err: any) {
-      if (isCurrent(targetId, gen)) {
-        const timedOut = !!err?.code?.includes?.('ECONNABORTED') || /timeout/i.test(String(err?.message || ''))
-        // 后台轮询失败不打扰用户：静默进入冷却，下一轮自动重试。
-        if (!silent)
-          error.value = timedOut
-            ? '游戏网关响应超时，已为你进入冷却，稍后自动恢复'
-            : errorMessage(err, '以薯换福数据加载失败')
-        // 超时说明请求确实排到了队列尾部：给更长退避，避免用户连点继续堆请求。
-        startCooldown(timedOut ? 10 : COOLDOWN_SECONDS)
-      }
+      if (isCurrent(targetId, gen)) error.value = errorMessage(err, '以薯换福数据加载失败')
       return false
     }
     finally {
@@ -394,7 +398,7 @@ export const useYishuHuanfuStore = defineStore('yishuhuanfu', () => {
     catalogAccountId.value = targetId
     loadingCatalog.value = true
     try {
-      const { data } = await api.get(`${ACTIVITY_API}/catalog`, { headers: headers(targetId), skipErrorToast: true, timeout: 25000 } as any)
+      const { data } = await api.get(`${ACTIVITY_API}/catalog`, { headers: headers(targetId), skipErrorToast: true } as any)
       if (gen !== generation || catalogAccountId.value !== targetId) return false
       const payload = record(responsePayload(data?.data))
       catalog.value = records(payload.catalog).map(normalizeCatalogEntry)
@@ -404,7 +408,7 @@ export const useYishuHuanfuStore = defineStore('yishuhuanfu', () => {
           ...state.value,
           catalog: catalog.value,
           catalogLoaded: true,
-          actions: { ...state.value.actions, exchange: { ...state.value.actions.exchange, enabled: catalog.value.length > 0 } },
+          actions: { ...state.value.actions, exchange: state.value.actions.exchange },
         }
       }
       return true
@@ -432,7 +436,7 @@ export const useYishuHuanfuStore = defineStore('yishuhuanfu', () => {
     recordsAccountId.value = targetId
     loadingRecords.value = true
     try {
-      const { data } = await api.get(`${ACTIVITY_API}/records`, { headers: headers(targetId), skipErrorToast: true, timeout: 25000 } as any)
+      const { data } = await api.get(`${ACTIVITY_API}/records`, { headers: headers(targetId), skipErrorToast: true } as any)
       if (gen !== generation || recordsAccountId.value !== targetId) return false
       const payload = record(responsePayload(data?.data))
       recordsList.value = records(payload.records).map(entry => ({
@@ -458,7 +462,7 @@ export const useYishuHuanfuStore = defineStore('yishuhuanfu', () => {
     if (!targetId || !state.value) return false
     const gen = generation
     try {
-      const { data } = await api.get(`${ACTIVITY_API}/shop`, { headers: headers(targetId), skipErrorToast: true, timeout: 25000 } as any)
+      const { data } = await api.get(`${ACTIVITY_API}/shop`, { headers: headers(targetId), skipErrorToast: true } as any)
       if (gen !== generation || !isCurrent(targetId, gen) || !state.value) return false
       const payload = record(responsePayload(data?.data))
       if (payload.quota === null || payload.quota === undefined) return false
@@ -477,6 +481,41 @@ export const useYishuHuanfuStore = defineStore('yishuhuanfu', () => {
     catch {
       return false
     }
+  }
+
+  /**
+   * 查任意 GID 的铺子行情（cmd 92）：蜜薯可卖给陌生人，不必先加好友。
+   * 返回结构与比价列表一致，复用同一套渲染；按 GID 记回执，改号后调用方自行丢弃旧提示。
+   */
+  async function queryShopQuote(id: string, gid: string): Promise<YshfFriendShop | null> {
+    const targetId = String(id || '').trim()
+    const targetGid = String(gid || '').trim()
+    if (!targetId || !/^\d+$/.test(targetGid)) return null
+    try {
+      const { data } = await api.get(`${ACTIVITY_API}/shop`, {
+        headers: headers(targetId), params: { friendGid: targetGid }, skipErrorToast: true,
+      } as any)
+      if (!isCurrent(targetId, generation) || !data?.ok) return null
+      const payload = record(responsePayload(data?.data))
+      const shop = record(payload.shop)
+      const price = text(payload.price)
+      const bonus = text(payload.bonus)
+      return {
+        gid: text(shop.gid, payload.targetGid, targetGid), name: text(shop.name),
+        avatar: text(shop.avatar), level: text(shop.level), own: bool(payload.own),
+        price, bonus,
+        totalPrice: text(payload.totalPrice, payload.total_price, price),
+        quota: text(payload.quota), quotaCap: text(payload.quotaCap, payload.quota_cap),
+        quotaUsed: text(payload.quotaUsed, payload.quota_used),
+        canSell: payload.canSell === null || payload.canSell === undefined ? null : bool(payload.canSell, payload.can_sell),
+        unlimited: bool(payload.own), via: 'manual',
+        // 手填 GID 查价同样受「必须有当天标识」约束：后端会告诉这家能不能卖。
+        shareKeyKnown: payload.shareKeyKnown === undefined || payload.shareKeyKnown === null
+          ? true
+          : bool(payload.shareKeyKnown, payload.share_key_known),
+        shareKey: text(payload.shareKey, payload.share_key),
+      }
+    } catch { return null }
   }
 
   async function scanFriendShops(id: string, force = false) {
@@ -509,15 +548,20 @@ export const useYishuHuanfuStore = defineStore('yishuhuanfu', () => {
           quotaUsed: text(entry.quotaUsed, entry.quota_used),
           canSell: entry.canSell === undefined || entry.canSell === null ? null : bool(entry.canSell, entry.can_sell),
           unlimited: bool(entry.unlimited) || bool(entry.own),
+          // 后端没带 shareKeyKnown 时按「有标识」处理，避免旧后端下整排铺子被标成不可卖。
+          shareKeyKnown: entry.shareKeyKnown === undefined || entry.shareKeyKnown === null
+            ? true
+            : bool(entry.shareKeyKnown, entry.share_key_known),
+          shareKey: text(entry.shareKey, entry.share_key),
+          via: text(entry.via), panelAccount: text(entry.panelAccount, entry.panel_account),
         }
       })
       friendScanAt.value = finiteNumber(payload.scannedAt ?? payload.scanned_at) || Date.now()
       const scanned = finiteNumber(payload.scanned)
       const failed = finiteNumber(payload.failed)
-      // 后端已把「本账号被限 / 缺分享标识」写进 message，直接展示，避免只看到笼统的失败数。
-      notes.value.friends = text(payload.message)
-        || text(payload.friendListError, payload.friend_list_error)
-        || (scanned === 0 ? '没有可查询的铺子（请先分享或补录当天的分享标识）'
+      notes.value.friends = text(payload.friendListError, payload.friend_list_error)
+        || text(payload.message)
+        || (scanned === 0 ? '没有可查询的铺子'
           : `已扫描 ${friendShops.value.length} 个铺子${failed ? `，${failed} 个查询失败` : ''}`)
       return true
     }
@@ -534,31 +578,21 @@ export const useYishuHuanfuStore = defineStore('yishuhuanfu', () => {
   async function operate(action: string, body: Record<string, unknown> = {}, id = accountId) {
     const targetId = String(id || '').trim()
     if (!targetId || pending.value) return false
-    if (inCooldown()) {
-      error.value = `请等待 ${cooldownLeft.value} 秒后再操作`
-      return false
-    }
     const gen = generation
     pending.value = action
     error.value = ''
     try {
-      // 写操作走网关 RPC，实际往返可能比读慢；给足 25s，避免和读共用 10s 把自己掐断。
-      const { data } = await api.post(`${ACTIVITY_API}/${action}`, body, { headers: headers(targetId), timeout: 25000 } as any)
+      const { data } = await api.post(`${ACTIVITY_API}/${action}`, body, { headers: headers(targetId) })
       if (!isCurrent(targetId, gen)) return false
       if (!data?.ok) throw new Error(text(data?.error, '操作失败'))
       // 写操作只发一次，绝不因超时重试猜结果；直接重读权威快照。
       await load(targetId, true)
-      startCooldown()
       return true
     }
     catch (err: any) {
       if (isCurrent(targetId, gen)) {
-        const timedOut = !!err?.code?.includes?.('ECONNABORTED') || /timeout/i.test(String(err?.message || ''))
-        error.value = timedOut
-          ? '游戏网关响应超时，结果未知，已进入冷却；请稍后刷新核对，勿重复提交'
-          : errorMessage(err, '操作失败')
+        error.value = errorMessage(err, '操作失败')
         needsRefresh.value = true
-        startCooldown(timedOut ? 15 : COOLDOWN_SECONDS)
       }
       return false
     }
@@ -567,12 +601,71 @@ export const useYishuHuanfuStore = defineStore('yishuhuanfu', () => {
     }
   }
 
+  /**
+   * 手动导入好友当天分享标识（贴分享链接/卡片文本，或直接填 UUID / 32 位十六进制）。
+   * 服务端没有按 gid 反查好友标识的接口，面板外的真人好友只能靠这个入口变得可售。
+   */
+  async function importShareKey(gid: string, raw: string, id = accountId) {
+    const targetId = String(id || '').trim()
+    const shopGid = String(gid || '').trim()
+    const shareText = String(raw || '').trim()
+    if (!targetId) return false
+    if (!shopGid || !shareText) {
+      error.value = '需要同时填写铺主 GID 和对方的分享标识'
+      return false
+    }
+    if (pending.value) return false
+    pending.value = 'share-key'
+    error.value = ''
+    try {
+      const { data } = await api.post(`${ACTIVITY_API}/share-key`, { gid: shopGid, text: shareText }, { headers: headers(targetId) })
+      if (!data?.ok) throw new Error(text(data?.error, '导入分享标识失败'))
+      // 标识变了，「这家能不能卖」要重算：强制重扫比价列表。
+      await scanFriendShops(targetId, true)
+      return true
+    }
+    catch (err: any) {
+      error.value = errorMessage(err, '导入分享标识失败')
+      return false
+    }
+    finally {
+      pending.value = ''
+    }
+  }
+
+  /**
+   * 把某家铺子移出比价列表：比价池由标识存档决定，删掉这条就没了。
+   * 面板账号下次分享会重新落盘，所以这不是永久屏蔽。
+   */
+  async function forgetShareKey(gid: string, id = accountId) {
+    const targetId = String(id || '').trim()
+    const shopGid = String(gid || '').trim()
+    if (!targetId || !shopGid) return false
+    if (pending.value) return false
+    pending.value = 'share-key-remove'
+    error.value = ''
+    try {
+      const { data } = await api.post(`${ACTIVITY_API}/share-key/remove`, { gid: shopGid }, { headers: headers(targetId) })
+      if (!data?.ok) throw new Error(text(data?.error, '移出比价失败'))
+      friendShops.value = friendShops.value.filter(shop => shop.gid !== shopGid)
+      await scanFriendShops(targetId, true)
+      return true
+    }
+    catch (err: any) {
+      error.value = errorMessage(err, '移出比价失败')
+      return false
+    }
+    finally {
+      pending.value = ''
+    }
+  }
+
   return {
     state, catalog, recordsList, friendShops, friendScanAt, notes,
     loading, pending, error, needsRefresh,
     loadingCatalog, loadingRecords, loadingFriends,
-    cooldownLeft, inCooldown, startCooldown,
     walletKnown, sweetPotatoCount, luckCoinBalance,
-    load, loadCatalog, loadRecords, loadShop, scanFriendShops, operate, clear,
+    load, loadCatalog, loadRecords, loadShop, queryShopQuote, scanFriendShops, operate,
+    importShareKey, forgetShareKey, clear,
   }
 })

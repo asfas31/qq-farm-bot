@@ -141,6 +141,9 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
             });
             const updateRef = saveIntent.updateId;
             const isUpdate = saveIntent.isUpdate;
+            // 扫码登录（如 QQ 扫码）成功后前端会带 startAfterSave=true：不管这次是新建、按身份命中还是按 ID 更新，
+            // 只要账号当前没在运行就自动拉起，省得还要手动点「启动」。
+            const startAfterSave = body.startAfterSave === true;
 
             const authUser = getAuth(req);
             const resolvedUpdateId = isUpdate ? resolveAccIdForReq(ctx, req, updateRef) : '';
@@ -237,7 +240,8 @@ function mountAccountRoutes(app: Application, ctx: AdminContext): void {
                 } else if (wasRunning && !onlyRemarkChanged) {
                     // 如果是更新，且之前在运行，且不是仅修改备注，则重启
                     await ctx.provider.restartAccount(payload.id, !!payload.code);
-                } else if (!wasRunning && saveIntent.match === 'identity') {
+                } else if (!wasRunning && (saveIntent.match === 'identity' || startAfterSave)) {
+                    // 扫码重新登录后自动启动（QQ 扫码登录走的是按 id/备注更新，match 可能不是 identity，这里显式尊重 startAfterSave）
                     await ctx.provider.startAccount(payload.id, true);
                 }
             } catch (e: any) {

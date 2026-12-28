@@ -13,7 +13,7 @@ const { getDataFile, ensureDataDir } = require('../config/runtime-paths');
 
 const FILE: string = getDataFile('notify-settings.json');
 
-const EVENT_KEYS = ['online', 'codeInvalid', 'register', 'freeClaim', 'security', 'expire', 'digest'];
+const EVENT_KEYS = ['online', 'codeInvalid', 'register', 'freeClaim', 'security', 'expire', 'ledger', 'digest'];
 const DEFAULT_EVENTS: Record<string, boolean> = {
     online: true,
     codeInvalid: true,
@@ -21,6 +21,7 @@ const DEFAULT_EVENTS: Record<string, boolean> = {
     freeClaim: true,
     security: true,
     expire: true,
+    ledger: true,
     digest: false,
 };
 

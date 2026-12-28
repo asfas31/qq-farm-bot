@@ -24,6 +24,7 @@ const EVENT_LABELS: Record<string, string> = {
     freeClaim: '免费领取卡密',
     security: '安全告警',
     expire: '用户到期提醒',
+    ledger: '流水推送',
     digest: '每日定时播报',
 };
 

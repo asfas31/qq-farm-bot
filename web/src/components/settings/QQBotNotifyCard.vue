@@ -42,6 +42,7 @@ const form = reactive({
     freeClaim: true,
     security: true,
     expire: true,
+    ledger: true,
     digest: false,
   } as Record<string, boolean>,
   digestTime: '21:00',
@@ -55,6 +56,7 @@ const EVENT_OPTIONS = [
   { key: 'freeClaim', label: '免费领取卡密通知', desc: '有人在免费活动中领取卡密时提醒' },
   { key: 'security', label: '安全告警', desc: 'IP 被管理员封禁、被封禁 IP 尝试访问面板、同一 IP 10 分钟内登录失败 5 次以上时提醒' },
   { key: 'expire', label: '用户到期提醒', desc: '用户即将到期时提醒（提前小时数可调，同一用户不重复刷屏）' },
+  { key: 'ledger', label: '流水推送', desc: '账号金币/点券/钻石/金豆等流水出现新的收入或支出时，汇总成卡片推送（约 30 秒检查一次并自动合并，登录校准、余额刷新等对账噪音不推）' },
   { key: 'digest', label: '每日定时播报', desc: '每天定时推送一份运行简报：账号在线状态、登录/安全、用户、卡密、免费领取' },
 ] as const
 

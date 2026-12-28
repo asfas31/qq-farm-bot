@@ -66,7 +66,10 @@ function createReloginReminderService(options: ReloginReminderOptions) {
                 log('错误', '推送标题或内容为空');
                 return;
             }
-            const results = await sendPushChannels(targets, { title, content }, sendPushooMessage);
+            // 精美卡片：QQ 机器人发 markdown 卡片（失败自动回退纯文本），同时带上 HTML 卡片
+            const { buildCard } = require('../services/push-format');
+            const card = buildCard(title, content);
+            const results = await sendPushChannels(targets, { title, content, markdown: card.markdown, html: card.html }, sendPushooMessage);
             for (const result of results) {
                 const suffix = targets.length > 1 ? `（${result.channel}）` : '';
                 if (result.ok) log('系统', `${logLabel}发送成功${suffix}: ${accountName || accountId || title}`);

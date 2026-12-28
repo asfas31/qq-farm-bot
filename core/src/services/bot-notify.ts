@@ -19,9 +19,13 @@ const userStore = require('../models/user-store');
 const securityStore = require('../models/security-store');
 const cardkeyStore = require('../models/cardkey-store');
 const freeClaimStore = require('../models/free-claim-store');
+const fs = require('node:fs');
+const path = require('node:path');
+const { getDataFile, ensureDataDir } = require('../config/runtime-paths');
 const { readPushChannels } = require('../config/push-channels');
 const { sendPushChannels } = require('./push');
 const { buildCard } = require('./push-format');
+const { readLedger } = require('./currency-ledger');
 const { createModuleLogger } = require('./logger');
 
 const logger = createModuleLogger('bot-notify');
@@ -129,7 +133,8 @@ async function sendToUserChannels(userId: string, title: string, content: string
     const targets = enabledChannelsOf(cfg);
     if (!targets.length) return { ok: false, msg: '用户未配置推送渠道' };
     try {
-        const results = await sendPushChannels(targets, { title, content });
+        const card = buildCard(title, content);
+        const results = await sendPushChannels(targets, { title, content, markdown: card.markdown, html: card.html });
         const ok = results.some((r: any) => r && r.ok);
         if (ok) {
             logger.info(`${label}（用户#${userId}）：发送成功 ${title}`);
@@ -300,6 +305,123 @@ async function checkExpiringUsers(cfg: any, today: string): Promise<void> {
     }
 }
 
+// ---------------- 流水推送：监听金币/点券/钻石/金豆流水（currency-ledger）的新增收支并推送 ----------------
+const CURRENCY_NAMES: Record<string, string> = { gold: '金币', coupon: '点券', diamond: '钻石', goldBean: '金豆' };
+// 登录校准、余额刷新、服务端推送等只是对账噪音，不算真正的收支流水
+const LEDGER_NOISE_REASONS = new Set(['login_sync', 'balance_refresh', 'server_push', 'read_only_fallback', 'unknown_method']);
+const LEDGER_STATE_FILE: string = getDataFile('ledger-push-state.json');
+let ledgerStateCache: Record<string, number> | null = null;
+
+function ledgerState(): Record<string, number> {
+    if (ledgerStateCache) return ledgerStateCache;
+    try {
+        const raw = JSON.parse(fs.readFileSync(LEDGER_STATE_FILE, 'utf8') || '{}');
+        ledgerStateCache = (raw && typeof raw === 'object' && raw.accounts && typeof raw.accounts === 'object') ? raw.accounts : {};
+    } catch {
+        ledgerStateCache = {};
+    }
+    return ledgerStateCache!;
+}
+
+function saveLedgerState(): void {
+    try {
+        ensureDataDir();
+        try { fs.mkdirSync(path.dirname(LEDGER_STATE_FILE), { recursive: true }); } catch {}
+        const tmp = `${LEDGER_STATE_FILE}.${process.pid}.tmp`;
+        fs.writeFileSync(tmp, JSON.stringify({ accounts: ledgerState() }), 'utf8');
+        fs.renameSync(tmp, LEDGER_STATE_FILE);
+    } catch {}
+}
+
+function buildLedgerCard(accountName: string, entries: any[]): { title: string, content: string } {
+    const byCurrency: Record<string, any[]> = {};
+    for (const e of entries) {
+        const cur = String(e.currency || 'gold');
+        (byCurrency[cur] = byCurrency[cur] || []).push(e);
+    }
+    const lines: string[] = [];
+    lines.push(`账号：${accountName}`);
+    for (const [cur, list] of Object.entries(byCurrency)) {
+        lines.push(`【${CURRENCY_NAMES[cur] || cur}】`);
+        for (const e of list) {
+            const t = new Date(Number(e.ts) || Date.now());
+            const hms = `${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}`;
+            const reason = String(e.summaryLabel || e.reason || '变动').slice(0, 40);
+            const delta = Number(e.delta) || 0;
+            const sign = delta > 0 ? '+' : '-';
+            lines.push(`- ${hms} ${reason}：${sign}${Math.abs(delta)}（余额 ${Number(e.balanceAfter) || 0}）`);
+        }
+    }
+    const totalNet = entries.reduce((sum, e) => sum + (Number(e.delta) || 0), 0);
+    lines.push('【本次合计】');
+    lines.push(`- 共 ${entries.length} 笔，净变动 ${totalNet > 0 ? '+' : ''}${totalNet}`);
+    return { title: `💰 流水推送 · ${accountName}`, content: lines.join('\n') };
+}
+
+let ledgerPolling = false;
+/** 检查所有账号的货币流水，把新出现的收支按账号汇总成一张卡片推送。返回本次推送条数（供测试/日志用）。 */
+async function pollLedgerOnce(): Promise<number> {
+    if (ledgerPolling) return 0;
+    ledgerPolling = true;
+    let pushed = 0;
+    try {
+        const cfg = notifyStore.getConfig();
+        const adminOn = cfg.enabled && cfg.events.ledger === true;
+        let accounts: any[] = [];
+        try { accounts = (store.getAccounts ? store.getAccounts().accounts : []) || []; } catch {}
+        if (!accounts.length) return 0;
+        const state = ledgerState();
+        const now = Date.now();
+        let changed = false;
+        for (const acc of accounts) {
+            const id = String(acc.id || '');
+            if (!id) continue;
+            if (typeof state[id] !== 'number') {
+                // 第一次见到这个账号：只记起点，不补推历史流水
+                state[id] = now;
+                changed = true;
+                continue;
+            }
+            const since = state[id];
+            let entries: any[] = [];
+            try { entries = readLedger(id, { days: 1, limit: 200 }).entries || []; } catch { continue; }
+            if (!entries.length) continue;
+            let maxTs = since;
+            for (const e of entries) {
+                const ts = Number(e.ts) || 0;
+                if (ts > maxTs) maxTs = ts;
+            }
+            const fresh = entries
+                .filter(e => Number(e.ts) > since && Number(e.delta) !== 0 && !LEDGER_NOISE_REASONS.has(String(e.reasonKey || '')))
+                .sort((a, b) => Number(a.ts) - Number(b.ts));
+            if (maxTs !== since) { state[id] = maxTs; changed = true; }
+            if (!fresh.length) continue;
+            const ownerId = String(acc.ownerId || 'admin');
+            const card = buildLedgerCard(String(acc.name || id), fresh.slice(-20));
+            try {
+                if (ownerId === 'admin') {
+                    if (adminOn && await notifyEvent('ledger', { ...card, label: '流水推送' })) pushed++;
+                }
+                else {
+                    const userCfg = userStore.getUserPushConfig(ownerId);
+                    if (userCfg && userCfg.notificationTypes && userCfg.notificationTypes.ledger !== false && enabledChannelsOf(userCfg).length) {
+                        if (await notifyUserEvent(ownerId, { ...card, key: `ledger:${id}:${maxTs}`, label: '流水推送' })) pushed++;
+                    }
+                }
+            } catch (e: any) {
+                logger.warn(`流水推送异常（账号 ${acc.name || id}）: ${e?.message || e}`);
+            }
+        }
+        if (changed) saveLedgerState();
+        return pushed;
+    } catch (e: any) {
+        logger.warn(`pollLedgerOnce 异常: ${e?.message || e}`);
+        return pushed;
+    } finally {
+        ledgerPolling = false;
+    }
+}
+
 let running = false;
 async function tick(now: Date = new Date()): Promise<void> {
     if (running) return;
@@ -314,6 +436,8 @@ async function tick(now: Date = new Date()): Promise<void> {
             await sendBotText(`QQ农场每日播报 ${today}`, buildDigest(), '每日播报');
         }
         if (cfg.events.expire) await checkExpiringUsers(cfg, today);
+        // 流水推送：每个 tick 检查一次货币流水新增（admin 账号走事件开关 ledger；普通用户账号走自己的渠道）
+        await pollLedgerOnce();
     } catch (e: any) {
         logger.warn(`tick 异常: ${e?.message || e}`);
     } finally {
@@ -339,6 +463,8 @@ module.exports = {
     sendToUserChannels,
     recordLoginFailure,
     buildDigest,
+    pollLedgerOnce,
+    buildLedgerCard,
     tick,
     startScheduler,
 };

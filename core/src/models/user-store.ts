@@ -369,6 +369,7 @@ const DEFAULT_USER_PUSH_TYPES: Record<string, boolean> = {
     mysteryPurchase: true,
     online: true,
     codeInvalid: true,
+    ledger: true,
 };
 
 function normalizeUserPushConfig(raw: any): any {

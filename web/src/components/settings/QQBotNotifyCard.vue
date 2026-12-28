@@ -176,9 +176,9 @@ onMounted(() => { void load() })
     </div>
 
     <div class="mt-3 flex flex-wrap gap-2">
-      <BaseButton variant="primary" size="sm" :loading="saving" @click="save">保存通知设置</BaseButton>
-      <BaseButton variant="secondary" size="sm" :loading="testing" @click="sendTest">发送测试消息</BaseButton>
-      <BaseButton variant="secondary" size="sm" :loading="digesting" @click="sendDigest">立即发送播报预览</BaseButton>
+      <BaseButton variant="primary" size="sm" :loading="saving" class="w-full sm:w-auto" @click="save">保存通知设置</BaseButton>
+      <BaseButton variant="secondary" size="sm" :loading="testing" class="w-full sm:w-auto" @click="sendTest">发送测试消息</BaseButton>
+      <BaseButton variant="secondary" size="sm" :loading="digesting" class="w-full sm:w-auto" @click="sendDigest">立即发送播报预览</BaseButton>
     </div>
 
     <!-- 发送结果常驻显示：成功看 QQ；失败会给出腾讯接口的原始原因与处理建议 -->

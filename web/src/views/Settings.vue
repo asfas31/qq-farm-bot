@@ -366,8 +366,8 @@ onMounted(async () => {
         <GiftCodeRedeemPanel v-else-if="activeTab === 'giftcode'" />
 
         <div v-else-if="activeTab === 'notification'" class="space-y-4">
-          <div class="flex items-center justify-between">
-            <div>
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div class="min-w-0 flex-1">
               <h3 class="t-section-title">
                 离线设置
               </h3>
@@ -375,7 +375,7 @@ onMounted(async () => {
                 配置账号离线后的通知渠道、消息内容与自动连回策略。
               </p>
             </div>
-            <BaseButton size="sm" :loading="offlineSaving" :disabled="offlineTesting" @click="handleSaveOffline">
+            <BaseButton size="sm" class="w-full sm:w-auto" :loading="offlineSaving" :disabled="offlineTesting" @click="handleSaveOffline">
               保存离线设置
             </BaseButton>
           </div>

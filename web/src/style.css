@@ -161,3 +161,37 @@ body {
   line-height: 1.25;
   font-optical-sizing: auto;
 }
+
+/* ---------- Mobile ergonomics ---------- */
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+.app-shell .overflow-auto,
+.app-shell .overflow-x-auto {
+  -webkit-overflow-scrolling: touch;
+}
+@media (max-width: 768px) {
+  /* iOS 聚焦时输入控件字号 < 16px 会触发页面自动放大：手机端统一放大到 16px 并保证手指好点 */
+  body input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='color']),
+  body select,
+  body textarea {
+    font-size: 16px !important;
+    min-height: 2.5rem;
+  }
+  body input[type='checkbox'],
+  body input[type='radio'] {
+    width: 1.125rem;
+    height: 1.125rem;
+  }
+  body input[type='datetime-local'],
+  body input[type='date'],
+  body input[type='time'],
+  body input[type='month'] {
+    max-width: 100%;
+  }
+}
+@media (max-width: 640px) {
+  .app-content {
+    padding-top: 0.9rem;
+  }
+}

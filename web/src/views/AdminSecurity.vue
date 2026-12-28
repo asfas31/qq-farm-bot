@@ -402,7 +402,7 @@ onBeforeUnmount(() => { stopReloginQrPolling() })
         <img
           :src="`${reloginQr.url}?v=${reloginQr.token}`"
           alt="账号登录二维码"
-          class="h-56 w-56 rounded-lg border border-gray-200 bg-white object-contain p-1 dark:border-gray-600"
+          class="mx-auto h-56 w-56 rounded-lg border border-gray-200 bg-white object-contain p-1 dark:border-gray-600 sm:mx-0"
         >
         <div class="min-w-0 flex-1">
           <div class="text-base font-semibold">账号掉线了，请扫码恢复登录</div>
@@ -417,10 +417,10 @@ onBeforeUnmount(() => { stopReloginQrPolling() })
     </div>
 
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="inline-flex rounded-lg bg-[var(--bg-subtle,#f3f4f6)] p-1">
+      <div class="inline-flex max-w-full shrink-0 overflow-x-auto rounded-lg bg-[var(--bg-subtle,#f3f4f6)] p-1">
         <button
           type="button"
-          class="rounded-md px-4 py-1.5 text-sm font-medium"
+          class="shrink-0 whitespace-nowrap rounded-md px-4 py-1.5 text-sm font-medium"
           :class="tab === 'ips' ? 'bg-white text-[var(--text-1)] shadow-sm dark:bg-gray-700' : 'text-[var(--text-3)]'"
           @click="switchTab('ips')"
         >
@@ -428,7 +428,7 @@ onBeforeUnmount(() => { stopReloginQrPolling() })
         </button>
         <button
           type="button"
-          class="rounded-md px-4 py-1.5 text-sm font-medium"
+          class="shrink-0 whitespace-nowrap rounded-md px-4 py-1.5 text-sm font-medium"
           :class="tab === 'logs' ? 'bg-white text-[var(--text-1)] shadow-sm dark:bg-gray-700' : 'text-[var(--text-3)]'"
           @click="switchTab('logs')"
         >
@@ -436,7 +436,7 @@ onBeforeUnmount(() => { stopReloginQrPolling() })
         </button>
         <button
           type="button"
-          class="rounded-md px-4 py-1.5 text-sm font-medium"
+          class="shrink-0 whitespace-nowrap rounded-md px-4 py-1.5 text-sm font-medium"
           :class="tab === 'free' ? 'bg-white text-[var(--text-1)] shadow-sm dark:bg-gray-700' : 'text-[var(--text-3)]'"
           @click="switchTab('free')"
         >
@@ -505,7 +505,9 @@ onBeforeUnmount(() => { stopReloginQrPolling() })
         </div>
       </div>
 
-      <div class="ui-card overflow-auto rounded-lg p-0">
+      <div class="ui-card rounded-lg p-0">
+        <p class="px-3 pt-2 text-[11px] text-gray-400 sm:hidden">← 左右滑动查看完整表格 →</p>
+        <div class="overflow-x-auto">
         <table class="w-full min-w-[1000px] text-sm">
           <thead class="bg-gray-50 text-left text-xs text-gray-500 dark:bg-gray-800">
             <tr>
@@ -550,6 +552,7 @@ onBeforeUnmount(() => { stopReloginQrPolling() })
             </tr>
           </tbody>
         </table>
+        </div>
       </div>
     </template>
 
@@ -603,7 +606,9 @@ onBeforeUnmount(() => { stopReloginQrPolling() })
         </div>
       </div>
 
-      <div class="ui-card overflow-auto rounded-lg p-0">
+      <div class="ui-card rounded-lg p-0">
+        <p class="px-3 pt-2 text-[11px] text-gray-400 sm:hidden">← 左右滑动查看完整表格 →</p>
+        <div class="overflow-x-auto">
         <table class="w-full min-w-[980px] text-sm">
           <thead class="bg-gray-50 text-left text-xs text-gray-500 dark:bg-gray-800">
             <tr>
@@ -633,13 +638,14 @@ onBeforeUnmount(() => { stopReloginQrPolling() })
             </tr>
           </tbody>
         </table>
+        </div>
       </div>
       <p class="text-xs text-gray-400">共 {{ logTotal }} 条，当前显示最新 {{ logs.length }} 条</p>
     </template>
 
     <!-- 免费领取活动 -->
     <template v-else>
-      <div class="grid grid-cols-2 gap-3 sm:grid-cols-5">
+      <div class="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <div class="ui-card rounded-lg p-3">
           <div class="text-xs text-gray-500">活动状态</div>
           <div class="text-xl font-semibold" :class="freeStats.status === 'active' ? 'text-emerald-600' : 'text-gray-500'">{{ FREE_STATUS[freeStats.status] || freeStats.status }}</div>
@@ -656,7 +662,7 @@ onBeforeUnmount(() => { stopReloginQrPolling() })
           <div class="text-xs text-gray-500">今日领取</div>
           <div class="text-xl font-semibold">{{ freeStats.todayClaimed ?? 0 }}</div>
         </div>
-        <div class="ui-card rounded-lg p-3">
+        <div class="ui-card col-span-2 rounded-lg p-3 lg:col-span-1">
           <div class="text-xs text-gray-500">领取池（待领取）</div>
           <div class="text-xl font-semibold text-sky-600">{{ freeStats.poolCount ?? freePool.length }}</div>
         </div>
@@ -708,8 +714,8 @@ onBeforeUnmount(() => { stopReloginQrPolling() })
           </label>
         </div>
         <div class="mt-3 flex flex-wrap gap-2">
-          <BaseButton variant="primary" size="sm" :loading="freeSaving" @click="saveFree">保存配置</BaseButton>
-          <BaseButton variant="secondary" size="sm" @click="resetFree">重置活动（清空领取记录）</BaseButton>
+          <BaseButton variant="primary" size="sm" :loading="freeSaving" class="w-full sm:w-auto" @click="saveFree">保存配置</BaseButton>
+          <BaseButton variant="secondary" size="sm" class="w-full sm:w-auto" @click="resetFree">重置活动（清空领取记录）</BaseButton>
           <span v-if="freeDirty" class="self-center text-xs text-amber-600">有未保存的修改，请点「保存配置」</span>
         </div>
       </div>
@@ -733,7 +739,9 @@ onBeforeUnmount(() => { stopReloginQrPolling() })
         <p v-else class="text-xs text-gray-400">领取池为空（领取时将自动生成新卡密）</p>
       </div>
 
-      <div class="ui-card overflow-auto rounded-lg p-0">
+      <div class="ui-card rounded-lg p-0">
+        <p class="px-3 pt-2 text-[11px] text-gray-400 sm:hidden">← 左右滑动查看完整表格 →</p>
+        <div class="overflow-x-auto">
         <table class="w-full min-w-[920px] text-sm">
           <thead class="bg-gray-50 text-left text-xs text-gray-500 dark:bg-gray-800">
             <tr>
@@ -763,6 +771,7 @@ onBeforeUnmount(() => { stopReloginQrPolling() })
             </tr>
           </tbody>
         </table>
+        </div>
       </div>
     </template>
   </div>

@@ -232,10 +232,10 @@ onMounted(() => { void loadKeys(); void loadUsers(); void loadPool() })
 <template>
   <div class="space-y-4 pt-1">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="inline-flex rounded-lg bg-[var(--bg-subtle,#f3f4f6)] p-1">
+      <div class="inline-flex max-w-full shrink-0 overflow-x-auto rounded-lg bg-[var(--bg-subtle,#f3f4f6)] p-1">
         <button
           type="button"
-          class="rounded-md px-4 py-1.5 text-sm font-medium"
+          class="shrink-0 whitespace-nowrap rounded-md px-4 py-1.5 text-sm font-medium"
           :class="tab === 'cardkeys' ? 'bg-white text-[var(--text-1)] shadow-sm dark:bg-gray-700' : 'text-[var(--text-3)]'"
           @click="tab = 'cardkeys'"
         >
@@ -243,7 +243,7 @@ onMounted(() => { void loadKeys(); void loadUsers(); void loadPool() })
         </button>
         <button
           type="button"
-          class="rounded-md px-4 py-1.5 text-sm font-medium"
+          class="shrink-0 whitespace-nowrap rounded-md px-4 py-1.5 text-sm font-medium"
           :class="tab === 'users' ? 'bg-white text-[var(--text-1)] shadow-sm dark:bg-gray-700' : 'text-[var(--text-3)]'"
           @click="tab = 'users'"
         >
@@ -258,7 +258,7 @@ onMounted(() => { void loadKeys(); void loadUsers(); void loadPool() })
 
     <!-- 卡密管理 -->
     <template v-if="tab === 'cardkeys'">
-      <div class="grid grid-cols-2 gap-3 sm:grid-cols-5">
+      <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div class="ui-card rounded-lg p-3">
           <div class="text-xs text-gray-500">总数</div>
           <div class="text-xl font-semibold">{{ keyStats.total }}</div>
@@ -301,7 +301,7 @@ onMounted(() => { void loadKeys(); void loadUsers(); void loadPool() })
           </label>
         </div>
         <div class="mt-3 flex flex-wrap gap-2">
-          <BaseButton variant="primary" size="sm" :loading="generating" @click="generateKeys">生成卡密</BaseButton>
+          <BaseButton variant="primary" size="sm" :loading="generating" class="w-full sm:w-auto" @click="generateKeys">生成卡密</BaseButton>
           <BaseButton variant="secondary" size="sm" @click="copySelected">复制选中（无选中则复制未使用）</BaseButton>
           <BaseButton variant="secondary" size="sm" @click="setKeysStatus([...selectedKeys], 'disabled')">停用选中</BaseButton>
           <BaseButton variant="secondary" size="sm" @click="setKeysStatus([...selectedKeys], 'active')">启用选中</BaseButton>
@@ -309,7 +309,9 @@ onMounted(() => { void loadKeys(); void loadUsers(); void loadPool() })
         </div>
       </div>
 
-      <div class="ui-card overflow-auto rounded-lg p-0">
+      <div class="ui-card rounded-lg p-0">
+        <p class="px-3 pt-2 text-[11px] text-gray-400 sm:hidden">← 左右滑动查看完整表格 →</p>
+        <div class="overflow-x-auto">
         <table class="w-full min-w-[900px] text-sm">
           <thead class="bg-gray-50 text-left text-xs text-gray-500 dark:bg-gray-800">
             <tr>
@@ -360,6 +362,7 @@ onMounted(() => { void loadKeys(); void loadUsers(); void loadPool() })
             </tr>
           </tbody>
         </table>
+        </div>
       </div>
     </template>
 
@@ -384,7 +387,9 @@ onMounted(() => { void loadKeys(); void loadUsers(); void loadPool() })
         </div>
       </div>
 
-      <div class="ui-card overflow-auto rounded-lg p-0">
+      <div class="ui-card rounded-lg p-0">
+        <p class="px-3 pt-2 text-[11px] text-gray-400 sm:hidden">← 左右滑动查看完整表格 →</p>
+        <div class="overflow-x-auto">
         <table class="w-full min-w-[860px] text-sm">
           <thead class="bg-gray-50 text-left text-xs text-gray-500 dark:bg-gray-800">
             <tr>
@@ -423,6 +428,7 @@ onMounted(() => { void loadKeys(); void loadUsers(); void loadPool() })
             </tr>
           </tbody>
         </table>
+        </div>
       </div>
     </template>
   </div>

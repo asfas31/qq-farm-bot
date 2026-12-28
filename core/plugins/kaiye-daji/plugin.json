@@ -1,0 +1,24 @@
+{
+  "automation": [
+    {
+      "default": true,
+      "key": "kaiye_daji_auto_claim",
+      "label": "开业大吉：自动领取任务与套装里程碑奖励"
+    }
+  ],
+  "domain": "restaurant",
+  "enabled": true,
+  "frontend": {
+    "css": "frontend/plugin.css",
+    "entry": "frontend/plugin.js"
+  },
+  "groupId": 2026122800,
+  "id": "kaiye-daji",
+  "name": "开业大吉",
+  "version": "1.0.0",
+  "window": {
+    "end": 4102329599,
+    "start": 1798423200
+  },
+  "windowText": "餐厅开业后14天（任务送套装）"
+}

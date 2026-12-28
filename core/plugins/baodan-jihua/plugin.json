@@ -1,0 +1,24 @@
+{
+  "automation": [
+    {
+      "default": true,
+      "key": "baodan_jihua_auto_claim",
+      "label": "爆单计划：自动领每日任务积分与免费档奖励（进阶付费不买）"
+    }
+  ],
+  "domain": "restaurant",
+  "enabled": true,
+  "frontend": {
+    "css": "frontend/plugin.css",
+    "entry": "frontend/plugin.js"
+  },
+  "groupId": 2026123000,
+  "id": "baodan-jihua",
+  "name": "爆单计划",
+  "version": "1.0.0",
+  "window": {
+    "end": 1799596799,
+    "start": 1798387200
+  },
+  "windowText": "2026-12-28 至 2027-01-11（免费档自动领，进阶不买）"
+}

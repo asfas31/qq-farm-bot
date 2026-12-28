@@ -92,6 +92,9 @@ function createDataProvider(options: DataProviderOptions) {
         // 调试抓包：把裸发协议请求转发到指定账号的 worker（那里持有游戏连接）。
         rawProto: (accountRef: string, service: string, method: string, payloadHex: string, timeoutMs: number) =>
             callWorkerApi(resolveAccountRefId(accountRef), 'rawProto', service, method, payloadHex, timeoutMs),
+        // 活动插件（core/plugins/*）经这里调用 worker 侧插件 automation.api（如 cantingXiangjuGetState）
+        callWorkerApi: (accountRef: string, method: string, ...args: any[]) =>
+            callWorkerApi(resolveAccountRefId(accountRef), method, ...args),
 
         getStatus: (accountRef: string) => {
             const accountId = resolveAccountRefId(accountRef);

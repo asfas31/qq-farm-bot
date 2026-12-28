@@ -1,0 +1,44 @@
+syntax = "proto3";
+package gamepb.activitypb;
+// 餐厅活动插件协议（2026-12-28 HAR 实证，见宿主协议记录）。
+// List 请求 field_1=场景（餐厅=3）；回包 groups[].children[].body 字段号
+// 随活动类型：开业大吉 type30=124、爆单计划 type23=122、餐厅相聚 type34=131。
+message Item { int64 id = 1; int64 count = 2; int64 uid = 6; int64 field_7 = 7; }
+message ListRequest { int64 scene = 1; }
+message ActivityInfo {
+  int64 id = 1; int64 group_id = 2; int64 type = 3; string name = 4;
+  bytes config = 5; int64 start_time = 6; int64 end_time = 7; int64 field_8 = 8;
+  int64 field_20 = 20; int64 field_21 = 21; int64 field_22 = 22; int64 field_23 = 23;
+  int64 field_24 = 24; bytes field_25 = 25;
+}
+message HandbookTask { int32 id = 1; int32 progress = 2; int32 target = 3; int32 status = 4; Item reward = 5; string desc = 6; int32 chapter = 7; }
+message HandbookMilestone { int32 id = 1; int64 threshold = 2; Item reward = 3; int32 status = 4; }
+message HandbookBody { repeated HandbookTask tasks = 1; int32 score = 2; repeated HandbookMilestone milestones = 3; }
+message PassCondition { string name = 1; int64 field_2 = 2; int64 threshold = 3; int64 field_4 = 4; }
+message PassTier { int32 id = 1; PassCondition condition = 2; Item reward = 3; int32 status = 4; int64 field_8 = 8; int64 field_9 = 9; int64 field_10 = 10; }
+message PassTrack { int32 id = 1; int32 field_2 = 2; repeated PassTier tiers = 3; int32 field_4 = 4; int32 field_5 = 5; }
+message PassDailyTask { int32 id = 1; bytes field_2 = 2; bytes field_3 = 3; bytes field_4 = 4; int64 field_5 = 5; }
+message BattlePassBody {
+  int64 points = 4; int32 level = 6; int64 field_7 = 7; int64 item_id = 8; bytes field_9 = 9;
+  repeated PassTrack tracks = 10; repeated PassDailyTask daily_tasks = 11; bytes field_13 = 13;
+}
+message InviteTier { int32 id = 1; int64 threshold = 2; Item reward = 3; bytes field_6 = 6; }
+message InviteMilestone { int32 id = 1; bytes field_2 = 2; Item reward = 3; int64 field_4 = 4; int64 duration = 5; }
+message InviteBody { bytes field_1 = 1; repeated InviteTier tiers = 2; repeated InviteMilestone milestones = 3; }
+message ActivityNode {
+  ActivityInfo info = 1; repeated ActivityNode children = 2;
+  BattlePassBody battle_pass = 122; HandbookBody handbook = 124; InviteBody invite = 131;
+}
+message ListReply { repeated ActivityNode groups = 1; }
+message ClaimParams { int32 id = 1; int64 count = 2; }
+message PassDailyClaimParams { ClaimParams inner = 1; }
+message OperateRequest {
+  int64 id = 1; int64 cmd = 2;
+  ClaimParams task_claim = 182; ClaimParams tier_claim = 183;
+  ClaimParams pass_claim = 200; PassDailyClaimParams pass_daily_claim = 202;
+}
+message ClaimResult { bytes field_1 = 1; repeated Item rewards = 2; repeated ClaimParams claimed = 3; }
+message OperateReply {
+  int64 id = 1; int64 cmd = 2; ActivityNode node = 3;
+  ClaimResult pass_claim_result = 176; ClaimResult task_claim_result = 182;
+}

@@ -80,6 +80,8 @@ export interface WorkerApiDispatcherDependencies {
     sendToMaster: (payload: Record<string, any>) => void;
     getDailyGiftOverview: (propagateErrors?: boolean) => Promise<any>;
     getSchedulerRegistrySnapshot: () => any;
+    /** 活动插件（core/plugins/*）暴露的 worker API；返回 { handled:false } 表示不是插件方法 */
+    callPluginApi?: (method: string, args: any[]) => Promise<{ handled: boolean, value?: any }>;
     services: Record<string, (...args: any[]) => any>;
 }
 
@@ -693,8 +695,18 @@ export class WorkerApiDispatcher {
                 case 'getSchedulers':
                     result = d.getSchedulerRegistrySnapshot();
                     break;
-                default:
-                    error = 'Unknown method';
+                default: {
+                    // 未知方法交给活动插件：插件 automation.api 上有同名函数就执行
+                    let pluginHandled = false;
+                    if (typeof d.callPluginApi === 'function') {
+                        const pluginOut = await d.callPluginApi(method, args || []);
+                        if (pluginOut && pluginOut.handled) {
+                            result = pluginOut.value;
+                            pluginHandled = true;
+                        }
+                    }
+                    if (!pluginHandled) error = 'Unknown method';
+                }
                 }
                 };
                 if (READ_ONLY_PANEL_METHODS.has(method)) {

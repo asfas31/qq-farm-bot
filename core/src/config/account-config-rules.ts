@@ -122,6 +122,10 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         qingmei_auto_buy_coupon: false,
         /** 琼酿换万金：自动用钻石买特惠商城永久限购黑布林礼包（涉及付费货币，默认关） */
         qingmei_auto_buy_diamond: false,
+        /** 餐厅插件·开业大吉：自动领取任务与套装里程碑奖励 */
+        kaiye_daji_auto_claim: true,
+        /** 餐厅插件·爆单计划：自动领每日任务积分与免费档奖励（进阶付费不买） */
+        baodan_jihua_auto_claim: true,
     },
     plantingStrategy: 'max_exp',
     prioritize2x2Crops: false,

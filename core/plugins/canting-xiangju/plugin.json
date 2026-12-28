@@ -1,0 +1,18 @@
+{
+  "automation": [],
+  "domain": "restaurant",
+  "enabled": true,
+  "frontend": {
+    "css": "frontend/plugin.css",
+    "entry": "frontend/plugin.js"
+  },
+  "groupId": 2026122900,
+  "id": "canting-xiangju",
+  "name": "餐厅相聚",
+  "version": "1.0.0",
+  "window": {
+    "end": 1798991999,
+    "start": 1798423200
+  },
+  "windowText": "2026-12-28 至 2027-01-04（邀新只展示，不自动邀请）"
+}

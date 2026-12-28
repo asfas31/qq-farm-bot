@@ -210,6 +210,23 @@ function runRanchRoutine(detached = false): Promise<void> {
     });
 }
 const workerScheduler = createScheduler('worker');
+
+// 活动插件宿主（core/plugins/*）：worker 侧加载插件并登记其 automation/api
+let pluginWorkerHost: any = null;
+try {
+    const nodePath = require('node:path');
+    const { createWorkerPluginHost } = require('../plugins/worker-plugin-host');
+    pluginWorkerHost = createWorkerPluginHost({
+        pluginsDir: nodePath.resolve(__dirname, '..', '..', 'plugins'),
+        scheduler: workerScheduler,
+        isReady: () => session.isApiReady(),
+        getAutomation: () => getAutomation() || {},
+        log: (message: any) => log('插件', String(message)),
+    });
+} catch (error: any) {
+    logWarn('插件', `活动插件宿主初始化失败：${error?.message || error}`);
+}
+
 let illustratedRoutineQueued = false;
 
 // 农场图鉴没有可靠的奖励推送：挂在 30 秒例程里按账号节流，每五分钟核对一次。
@@ -1113,6 +1130,7 @@ async function startBot(config: any): Promise<void> {
 
     configureHostedSession(config);
     connect(code, onLoginSuccess);
+    try { if (pluginWorkerHost) pluginWorkerHost.startAll(); } catch {}
 
     // 启动定时状态同步
     workerScheduler.setIntervalTask('status_sync', 3000, syncStatus, { preventOverlap: true });
@@ -1217,6 +1235,9 @@ const workerApiDispatcher = new (require('./worker-api').WorkerApiDispatcher)({
     sendToMaster,
     getDailyGiftOverview,
     getSchedulerRegistrySnapshot,
+    callPluginApi: (method: string, args: any[]) => (pluginWorkerHost
+        ? pluginWorkerHost.invoke(method, args)
+        : Promise.resolve({ handled: false })),
     services: {
         getLandsDetail, getFriendsList, getFriendsListCacheOnly, isFriendsListPartial, getFriendLandsDetail,
         getInteractRecords, doFriendOperation, deleteFriend, getAvailableSeeds, purchaseSeed,

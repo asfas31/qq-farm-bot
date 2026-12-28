@@ -35,6 +35,7 @@ const { mountWxLoginRoutes } = require('./wx-login-routes');
 const { mountQqLoginRoutes } = require('./qq-login-routes');
 const { mountGiftCodeRoutes } = require('./giftcode-routes');
 const { mountCloseFriendRoutes } = require('./close-friend-routes');
+const { mountPluginRoutes } = require('./plugin-routes');
 const {
     setupSocketIO,
     emitRealtimeStatus: _emitStatus,
@@ -203,6 +204,8 @@ function startAdminServer(dataProvider: any): void {
     mountSystemUpdateRoutes(app, ctx);
     mountGiftCodeRoutes(app, ctx);
     mountCloseFriendRoutes(app, ctx);
+    // 活动插件（core/plugins/*）：登记插件路由与 /api/plugins、/plugins 静态资源
+    mountPluginRoutes(app, ctx);
 
     // SPA fallback
     app.get('*', (req: any, res: any) => {

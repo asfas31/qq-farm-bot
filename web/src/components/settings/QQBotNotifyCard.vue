@@ -14,6 +14,25 @@ const channel = ref<any>({ configured: false })
 // 最近一次「测试消息 / 播报预览」的结果，常驻显示在按钮下方（toast 一闪而过，失败原因要能一直看到）
 const notifyResult = ref<{ ok: boolean, title: string, message: string } | null>(null)
 
+// 消息样式预览（同一条消息的 HTML 卡片 / Markdown 卡片源码）
+const preview = ref<{ html: string, markdown: string, text: string } | null>(null)
+const previewKind = ref<'digest' | 'event'>('digest')
+const previewMode = ref<'html' | 'markdown'>('html')
+const previewing = ref(false)
+async function loadPreview(kind: 'digest' | 'event' = previewKind.value) {
+  previewing.value = true
+  previewKind.value = kind
+  try {
+    const { data } = await api.get('/api/admin/notify/preview', { params: { kind }, skipErrorToast: true } as any)
+    if (data?.ok && data.data)
+      preview.value = data.data
+    else
+      toast.error('预览加载失败')
+  }
+  catch (e: any) { toast.error(e?.response?.data?.error || e?.message || '预览加载失败') }
+  finally { previewing.value = false }
+}
+
 const form = reactive({
   enabled: true,
   events: {
@@ -199,6 +218,49 @@ onMounted(() => { void load() })
         请在上方重新点「扫码获取 AppID / AppSecret」（或核对 AppID、AppSecret、推送目标），点「保存离线提醒设置」成功后再回来测试。
         <template v-if="channel.appIdTail">当前使用的 AppID 尾号：{{ channel.appIdTail }}（重新扫码保存后尾号会变，可据此确认已更新）。</template>
       </div>
+    </div>
+
+    <!-- 精美卡片样式预览：同一条消息的 HTML 卡片 / Markdown 卡片 -->
+    <div class="mt-4 border-t border-gray-100 pt-3 dark:border-gray-700">
+      <div class="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs">
+        <span class="font-medium text-[var(--text-2)]">消息样式预览</span>
+        <button
+          type="button"
+          class="rounded-md border px-2 py-1"
+          :class="previewKind === 'digest' && preview ? 'border-blue-500 text-blue-600' : 'border-gray-300 text-gray-500 dark:border-gray-600'"
+          :disabled="previewing"
+          @click="loadPreview('digest')"
+        >
+          每日播报卡片
+        </button>
+        <button
+          type="button"
+          class="rounded-md border px-2 py-1"
+          :class="previewKind === 'event' && preview ? 'border-blue-500 text-blue-600' : 'border-gray-300 text-gray-500 dark:border-gray-600'"
+          :disabled="previewing"
+          @click="loadPreview('event')"
+        >
+          事件告警卡片
+        </button>
+        <span class="mx-1 text-gray-300">|</span>
+        <button type="button" :class="previewMode === 'html' ? 'font-medium text-blue-600' : 'text-gray-500'" @click="previewMode = 'html'">
+          HTML 渲染
+        </button>
+        <button type="button" :class="previewMode === 'markdown' ? 'font-medium text-blue-600' : 'text-gray-500'" @click="previewMode = 'markdown'">
+          Markdown 源码
+        </button>
+      </div>
+      <p class="mt-1 text-xs text-gray-400">
+        QQ 官方机器人收到的就是同内容的 Markdown 精美卡片（标题 + 加粗小节 + 列表 + 页脚，QQ 拒绝 markdown 时会自动回退纯文本）；HTML 卡片用于这里预览以及支持 HTML 的推送场景。
+      </p>
+      <div v-if="preview" class="mt-2 max-h-96 overflow-auto rounded-lg border border-gray-200 bg-white p-2 dark:border-gray-700">
+        <!-- eslint-disable-next-line vue/no-v-html -- 服务端 push-format 已对所有字段做 HTML 转义 -->
+        <div v-if="previewMode === 'html'" v-html="preview.html" />
+        <pre v-else class="whitespace-pre-wrap break-all text-xs text-gray-700">{{ preview.markdown }}</pre>
+      </div>
+      <p v-else class="mt-2 text-xs text-gray-400">
+        {{ previewing ? '加载中…' : '点上面的按钮加载一条示例消息看看卡片效果' }}
+      </p>
     </div>
   </div>
 </template>

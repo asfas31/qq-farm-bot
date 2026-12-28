@@ -58,6 +58,30 @@ function mountNotifyRoutes(app: Application, ctx: AdminContext): void {
         }
     });
 
+    // 卡片样式预览：返回同一条通知的 markdown 卡片与 HTML 卡片（面板里直接渲染预览）
+    const { buildCard } = require('../../services/push-format');
+    app.get('/api/admin/notify/preview', adminRequired, (req: Request, res: Response) => {
+        try {
+            const kind = String((req.query && (req.query as any).kind) || 'digest');
+            let title = 'QQ农场每日播报';
+            let content = '';
+            if (kind === 'event') {
+                title = '安全告警 · 封禁 IP 1.2.3.4';
+                content = '管理员 admin 封禁了 IP 1.2.3.4（备注：恶意刷登录）。\n【当前状态】\n- 已封禁 IP：1 个\n- 今日登录失败：12 次\n- 处理建议：无需操作，该 IP 已被拦截';
+            }
+            else if (kind === 'test') {
+                title = 'QQ机器人通知测试';
+                content = '这是一条来自 QQ农场智能助手 的测试消息，收到说明事件推送通道正常。\n【说明】\n- 通知已支持精美卡片（Markdown / HTML）样式';
+            }
+            else {
+                content = botNotify.buildDigest();
+            }
+            res.json({ ok: true, data: buildCard(title, content) });
+        } catch (e: any) {
+            handleApiError(res, e);
+        }
+    });
+
     app.post('/api/admin/notify/test', adminRequired, async (req: Request, res: Response) => {
         try {
             const auth = getAuth(req);

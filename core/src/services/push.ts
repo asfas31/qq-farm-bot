@@ -76,12 +76,15 @@ async function sendDingTalkMessage(payload: any): Promise<any> {
     const url = buildDingTalkWebhook(payload.endpoint, payload.token, payload.secret);
     const title = assertRequiredText('title', payload.title);
     const content = assertRequiredText('content', payload.content);
-    const response = await axios.post(url, {
-        msgtype: 'text',
-        text: {
-            content: `${title}\n${content}`,
-        },
-    });
+    const markdown = String(payload.markdown || '').trim();
+    const response = await axios.post(url, markdown
+        ? { msgtype: 'markdown', markdown: { title, text: markdown } }
+        : {
+            msgtype: 'text',
+            text: {
+                content: `${title}\n${content}`,
+            },
+        });
     return response.data;
 }
 
@@ -182,7 +185,19 @@ async function sendQQBotMessage(payload: any): Promise<any> {
         },
         timeout: 15000,
     }).then((response: any) => response.data);
-    return post(useMarkdown ? markdownBody : textBody);
+    if (!useMarkdown) return post(textBody);
+    // 精美卡片（markdown，msg_type=2）：QQ 拒绝 markdown（返回带 code / 抛错）时自动回退成文本，保证通知必达
+    try {
+        const mdResult: any = await post(markdownBody);
+        if (mdResult && typeof mdResult === 'object' && (mdResult.id || mdResult.msg_id) && !mdResult.code && !mdResult.err_code) {
+            return { ...mdResult, __format: 'markdown' };
+        }
+        const fallback: any = await post(textBody);
+        return { ...(fallback && typeof fallback === 'object' ? fallback : {}), __format: 'text', __markdownFallback: mdResult };
+    } catch (markdownError: any) {
+        const fallback: any = await post(textBody);
+        return { ...(fallback && typeof fallback === 'object' ? fallback : {}), __format: 'text', __markdownFallback: String(markdownError?.message || markdownError) };
+    }
 }
 
 // 各渠道成功码并不统一：bark 回 { code: 200, message: 'success' }，pushplus 回 { code: 200 }，
@@ -233,12 +248,14 @@ async function sendPushooMessage(payload: any = {}): Promise<{ ok: boolean; code
     if (token) request.token = token;
     if (channel === 'webhook') request.options = options;
 
+    const markdown: string = String(payload.markdown || '').trim();
+    const html: string = String(payload.html || '').trim();
     const result: any = channel === 'dingtalk'
-        ? await sendDingTalkMessage({ endpoint, token, secret, title, content })
+        ? await sendDingTalkMessage({ endpoint, token, secret, title, content, markdown })
         : channel === 'meow'
             ? await sendMeowMessage({ endpoint, token, title, content })
             : channel === 'qqbot'
-                ? await sendQQBotMessage({ endpoint, token, secret, title, content })
+                ? await sendQQBotMessage({ endpoint, token, secret, title, content, markdown, html })
                 : await pushoo(channel, request);
 
     const raw: any = (result && typeof result === 'object') ? result : { data: result };
@@ -284,7 +301,7 @@ function pushChannelError(entry: OfflineReminderChannel, required: boolean): str
 }
 
 async function sendPushChannels(
-    channels: OfflineReminderChannel[], message: { title: string; content: string }, send = sendPushooMessage,
+    channels: OfflineReminderChannel[], message: { title: string; content: string; markdown?: string; html?: string }, send = sendPushooMessage,
 ) {
     return Promise.all(channels.map(async ({ channel, endpoint, token, secret }) => {
         try {

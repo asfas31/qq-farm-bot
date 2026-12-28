@@ -21,6 +21,7 @@ const cardkeyStore = require('../models/cardkey-store');
 const freeClaimStore = require('../models/free-claim-store');
 const { readPushChannels } = require('../config/push-channels');
 const { sendPushChannels } = require('./push');
+const { buildCard } = require('./push-format');
 const { createModuleLogger } = require('./logger');
 
 const logger = createModuleLogger('bot-notify');
@@ -58,10 +59,13 @@ async function sendBotText(title: string, content: string, label = '机器人通
         return { ok: false, msg };
     }
     try {
-        const results = await sendPushChannels([ch], { title, content });
+        // 精美卡片：QQ 机器人发 markdown 卡片（被拒自动回退纯文本），同时生成 HTML 卡片给支持 HTML 的场景
+        const card = buildCard(title, content);
+        const results = await sendPushChannels([ch], { title, content, markdown: card.markdown, html: card.html });
         const result: any = (results && results[0]) || {};
         if (result.ok) {
-            logger.info(`${label}：发送成功 ${title}`);
+            const fmt = result?.raw?.__format;
+            logger.info(`${label}：发送成功 ${title}${fmt ? `（${fmt}）` : ''}`);
             return { ok: true };
         }
         const msg = String(result.msg || '发送失败');

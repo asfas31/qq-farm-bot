@@ -196,11 +196,37 @@ function save(): void {
     } catch {}
 }
 
+/**
+ * 当前可发放的卡密库存：「卡密管理」与「免费领取活动」共用同一份卡密。
+ *   - pool：领取池里可用且还没被领走的（优先发放）
+ *   - loose：卡密管理里其余「未使用、启用、未过期」且还没被领走的卡密（按生成先后发放）
+ */
+function availableStock(): { pool: any[], loose: any[], total: number } {
+    const d = data();
+    const claimedKeyIds = new Set(d.records.map(r => String(r.keyId || '')));
+    const poolKeys: any[] = [];
+    const seen = new Set<string>();
+    for (const item of d.pool) {
+        const key = findKeyById(item.keyId);
+        const id = String(item.keyId);
+        if (!key || seen.has(id) || claimedKeyIds.has(id) || keyUnusableReason(key)) continue;
+        poolKeys.push(key);
+        seen.add(id);
+    }
+    let all: any[] = [];
+    try { all = cardkeyStore.listKeys().keys || []; } catch {}
+    const loose = all
+        .filter((key: any) => key && !seen.has(String(key.id)) && !claimedKeyIds.has(String(key.id)) && !keyUnusableReason(key))
+        .sort((a: any, b: any) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
+    return { pool: poolKeys, loose, total: poolKeys.length + loose.length };
+}
+
 function periodStatus(cfg: FreeClaimConfig, now: number = Date.now()): string {
     if (!cfg.enabled) return 'disabled';
     if (cfg.startAt > 0 && now < cfg.startAt) return 'not_started';
     if (cfg.endAt > 0 && now > cfg.endAt) return 'ended';
     if (data().records.length >= cfg.totalQuota) return 'sold_out';
+    if (availableStock().total <= 0) return 'sold_out';
     return 'active';
 }
 
@@ -210,14 +236,19 @@ function evaluate(ipRaw: string, auth: { userId: string, username: string, role:
     const ip = String(ipRaw || '');
     const status = periodStatus(cfg, now);
     const claimed = d.records.length;
-    const remaining = Math.max(0, cfg.totalQuota - claimed);
+    const quotaLeft = Math.max(0, cfg.totalQuota - claimed);
+    const stockTotal = availableStock().total;
+    const remaining = Math.min(quotaLeft, stockTotal);
     let canClaim = true;
     let reason = '';
     let needLogin = false;
     if (status === 'disabled') { canClaim = false; reason = '活动未开启'; }
     else if (status === 'not_started') { canClaim = false; reason = `活动尚未开始（${cfg.startAt ? new Date(cfg.startAt).toLocaleString() : ''} 开始）`; }
     else if (status === 'ended') { canClaim = false; reason = '活动已结束'; }
-    else if (status === 'sold_out') { canClaim = false; reason = '活动卡密已领完'; }
+    else if (status === 'sold_out') {
+        canClaim = false;
+        reason = quotaLeft <= 0 ? '活动卡密已领完' : '活动卡密已领完（卡密管理里没有可用的未使用卡密）';
+    }
     if (canClaim && cfg.requireLogin && !auth) { canClaim = false; needLogin = true; reason = '请登录后再领取'; }
     if (canClaim && ip) {
         const ipCount = d.records.filter(r => String(r.ip || '') === ip).length;
@@ -258,7 +289,8 @@ function claim(input: { ip: string, auth?: { userId: string, username: string, r
     if (!ev.canClaim) return { ok: false, error: ev.reason || '当前无法领取', errorType: ev.info.needLogin ? 'login_required' : ev.info.status };
     const d = data();
     const cfg = d.config;
-    // 先看领取池里有没有可用卡密（顺带清掉池里已删除/已用完/停用/过期的）；池空再自动生成新卡密
+    // 与「卡密管理」共用同一份卡密：先取领取池里可用卡密（顺带清掉池里已删除/已用完/停用/过期的）；
+    // 池里没有时，直接从卡密管理里未使用且可用的卡密按生成先后发放（不再另外自动生成新卡密）
     let key: any = null;
     let fromPool = false;
     while (d.pool.length) {
@@ -271,15 +303,17 @@ function claim(input: { ip: string, auth?: { userId: string, username: string, r
         break;
     }
     if (!key) {
-        const created = cardkeyStore.createKeys({
-            count: 1,
-            days: cfg.days,
-            maxUses: 1,
-            note: `免费领取活动${auth ? ` (${auth.username})` : ''}`,
-            createdBy: 'free-claim',
-        });
-        if (!created.ok || !created.keys || !created.keys[0]) return { ok: false, error: created.error || '生成卡密失败' };
-        key = created.keys[0];
+        try {
+            const all = cardkeyStore.listKeys().keys || [];
+            const loose = all
+                .filter((k: any) => k && !keyUnusableReason(k))
+                .sort((a: any, b: any) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
+            if (loose.length) key = loose[0];
+        } catch {}
+    }
+    if (!key) {
+        save();
+        return { ok: false, error: '活动卡密已领完：卡密管理里没有可用的未使用卡密，请先生成卡密', errorType: 'sold_out' };
     }
     const rec = {
         id: String(d.nextId++),
@@ -292,11 +326,13 @@ function claim(input: { ip: string, auth?: { userId: string, username: string, r
         code: String(key.code),
         days: Number(key.days) || cfg.days,
         fromPool,
+        source: fromPool ? 'pool' : 'stock',
     };
     d.records.push(rec);
     if (d.records.length > MAX_RECORDS) d.records.splice(0, d.records.length - MAX_RECORDS);
     save();
-    return { ok: true, code: rec.code, days: rec.days, keyId: rec.keyId, remaining: Math.max(0, cfg.totalQuota - d.records.length) };
+    const left = Math.max(0, cfg.totalQuota - d.records.length);
+    return { ok: true, code: rec.code, days: rec.days, keyId: rec.keyId, remaining: Math.min(left, availableStock().total) };
 }
 
 function updateConfig(patch: any): { ok: boolean, config?: FreeClaimConfig, error?: string } {
@@ -324,14 +360,16 @@ function adminOverview(): any {
     const dayStart = new Date(now); dayStart.setHours(0, 0, 0, 0);
     const cfg = d.config;
     const pool = publicPool();
+    const stock = availableStock();
     return {
         config: cfg,
         stats: {
             claimed: d.records.length,
-            remaining: Math.max(0, cfg.totalQuota - d.records.length),
+            remaining: Math.min(Math.max(0, cfg.totalQuota - d.records.length), stock.total),
             todayClaimed: d.records.filter(r => (Number(r.at) || 0) >= dayStart.getTime()).length,
             status: periodStatus(cfg, now),
             poolCount: pool.length,
+            stockCount: stock.total,
         },
         pool,
         records: d.records.slice().sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0)).slice(0, 200),

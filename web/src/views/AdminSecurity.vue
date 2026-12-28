@@ -670,7 +670,7 @@ onBeforeUnmount(() => { stopReloginQrPolling() })
 
       <div class="ui-card rounded-lg p-4">
         <h3 class="mb-1 text-sm font-semibold">活动配置</h3>
-        <p class="mb-3 text-xs text-gray-500">开启后，登录页会出现「免费领取」入口：访客 / 用户领取后立即得到一张真实可用的卡密（可用于卡密注册或续期）。默认按 IP 限领，防止刷取。</p>
+        <p class="mb-3 text-xs text-gray-500">开启后，登录页会出现「免费领取」入口：访客 / 用户领取后立即得到一张真实可用的卡密（可用于卡密注册或续期）。卡密与「卡密管理」共用同一份库存：优先发领取池里的，池空则从卡密管理里未使用且可用的卡密按生成先后发放。默认按 IP 限领，防止刷取。</p>
         <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <label class="flex items-center gap-2 text-sm sm:col-span-1">
             <input v-model="freeForm.enabled" type="checkbox">
@@ -720,12 +720,12 @@ onBeforeUnmount(() => { stopReloginQrPolling() })
         </div>
       </div>
 
-      <!-- 领取池：优先发放这里面的卡密，池空才自动生成新卡密 -->
-      <div class="ui-card rounded-lg p-4">
-        <h3 class="text-sm font-semibold">领取池（待被领取的卡密）</h3>
-        <p class="mb-2 mt-1 text-xs text-gray-500">
-          领取者会优先领到这里面的卡密（按加入顺序，已停用/过期/用完的会自动跳过），池空时才自动生成新卡密。
-          可在「卡密管理」把未使用的卡密点「加入领取池」；也可以点下方领取记录里的「重新加入领取池」，把已领取但还没被用掉的卡密放回池里。
+      <!-- 领取池：优先发放这里面的卡密；池里没有时直接从「卡密管理」未使用的可用卡密按生成顺序发放（共用同一份卡密） -->
+      <div class="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+        <h3 class="text-sm font-semibold">领取池（优先发放，与卡密管理共用同一份卡密）</h3>
+        <p class="mt-1 mb-3 text-xs text-gray-500">
+          卡密和「卡密管理」共用同一份：领取者会优先领到领取池里的卡密（按加入顺序，已停用/过期/用完的会自动跳过）；池里没有时，会直接从「卡密管理」里未使用且可用的卡密按生成先后发放，不再另外生成新卡密——卡密管理里的卡密就是本活动的库存，活动发出去的卡密也会出现在卡密管理列表里。
+          可在「卡密管理」把某张未使用卡密点「加入领取池」让它优先被领到；也可以点下方领取记录里的「重新加入领取池」，把已领取但还没被用掉的卡密放回池里。
         </p>
         <div v-if="freePool.length" class="flex flex-col gap-1 text-xs">
           <div v-for="p in freePool" :key="p.keyId" class="flex flex-wrap items-center gap-2 rounded border border-gray-200 px-2 py-1.5 dark:border-gray-700">
@@ -736,7 +736,7 @@ onBeforeUnmount(() => { stopReloginQrPolling() })
             <button type="button" class="ml-auto text-red-600 hover:underline" @click="removeFromPool(p)">移出领取池</button>
           </div>
         </div>
-        <p v-else class="text-xs text-gray-400">领取池为空（领取时将自动生成新卡密）</p>
+        <p v-else class="text-xs text-gray-400">领取池为空（领取时会自动从「卡密管理」里未使用的可用卡密按生成先后发放）</p>
       </div>
 
       <div class="ui-card rounded-lg p-0">

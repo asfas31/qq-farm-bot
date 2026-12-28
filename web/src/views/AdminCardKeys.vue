@@ -18,7 +18,7 @@ const genForm = ref({ count: 5, days: 30, maxUses: 1, note: '' })
 const generating = ref(false)
 
 // ---------------- 免费领取池 ----------------
-// 领取池里的卡密会优先发给免费领取活动的领取者（见「安全管理 → 免费领取活动」）
+// 卡密与免费领取活动共用同一份：未使用的可用卡密活动也能直接发，加入领取池只是让它优先被领到（见「安全管理 → 免费领取活动」）
 const poolIds = ref<Set<string>>(new Set())
 const poolBusyId = ref('')
 async function loadPool() {
@@ -36,7 +36,7 @@ async function addToPool(k: any) {
     if (!data?.ok)
       throw new Error(data?.error || '加入领取池失败')
     poolIds.value = new Set((data.data.pool || []).map((p: any) => String(p.keyId)))
-    toast.success('已加入领取池，下一位免费领取者会领到这张卡密')
+    toast.success('已加入领取池，下一位免费领取者会优先领到这张卡密')
     await loadKeys()
   }
   catch (e: any) { toast.error(e?.response?.data?.error || e?.message || '加入领取池失败') }
@@ -49,7 +49,7 @@ async function removeFromPool(k: any) {
     if (!data?.ok)
       throw new Error(data?.error || '移出领取池失败')
     poolIds.value = new Set((data.data.pool || []).map((p: any) => String(p.keyId)))
-    toast.success('已移出领取池（免费领取时将不再发放这张卡密）')
+    toast.success('已移出领取池（免费领取时不再优先发放，仍可能作为普通库存按生成顺序被领到）')
   }
   catch (e: any) { toast.error(e?.response?.data?.error || e?.message || '移出领取池失败') }
   finally { poolBusyId.value = '' }
@@ -280,7 +280,7 @@ onMounted(() => { void loadKeys(); void loadUsers(); void loadPool() })
       <div class="ui-card rounded-lg p-4">
         <h3 class="mb-1 text-sm font-semibold">生成卡密</h3>
         <p class="mb-3 text-xs text-gray-500">
-          未使用的卡密可在下方列表点「加入领取池」：免费领取活动会优先把池里的卡密发给领取者（池空时才自动生成新卡密）；已领取但没用掉的卡密，也可以在「安全管理 → 免费领取活动」的领取记录里点「重新加入领取池」。
+          卡密与免费领取活动共用同一份：活动领取时会优先发「领取池」里的卡密，池里没有则自动从本列表里未使用的可用卡密按生成先后发放（停用/删除/过期后活动就不会再发它）。点「加入领取池」只是让它优先被领到；已领取但没用掉的卡密，可在「安全管理 → 免费领取活动」的领取记录里点「重新加入领取池」。
         </p>
         <div class="grid grid-cols-2 gap-3 sm:grid-cols-5">
           <label class="flex flex-col gap-1 text-xs text-gray-500">

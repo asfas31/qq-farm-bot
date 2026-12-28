@@ -370,6 +370,7 @@ const DEFAULT_USER_PUSH_TYPES: Record<string, boolean> = {
     online: true,
     codeInvalid: true,
     ledger: true,
+    expire: true,
 };
 
 function normalizeUserPushConfig(raw: any): any {
@@ -387,6 +388,8 @@ function normalizeUserPushConfig(raw: any): any {
     const title = src.title !== undefined && src.title !== null ? (String(src.title).trim() || '账号下线提醒') : '账号下线提醒';
     const msg = src.msg !== undefined && src.msg !== null ? (String(src.msg).trim() || '账号下线') : '账号下线';
     return {
+        // 用户自己的「QQ 机器人消息通知」总开关（上线/登录失效/流水/到期等事件的补充通知）
+        notifyEnabled: src.notifyEnabled !== false,
         notificationTypes: types,
         channels,
         channel: primary?.channel || 'webhook',

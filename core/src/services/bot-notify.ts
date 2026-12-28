@@ -55,6 +55,20 @@ function qqbotChannelStatus(): { configured: boolean, type?: string, sandbox?: b
     return { configured: true, type, sandbox: ep.startsWith('sandbox@'), appIdTail };
 }
 
+/** 普通用户自己渠道里的 QQ 官方机器人状态（给用户的「QQ 机器人消息通知」卡片显示） */
+function userQQBotChannelStatus(userId: string): { configured: boolean, type?: string, sandbox?: boolean, appIdTail?: string } {
+    try {
+        const cfg = userStore.getUserPushConfig(String(userId));
+        const ch = enabledChannelsOf(cfg).find((entry: any) => entry && entry.channel === 'qqbot');
+        if (!ch) return { configured: false };
+        const ep = String(ch.endpoint || '');
+        const type = ep.replace(/^sandbox@/, '').split(':')[0] || '';
+        return { configured: true, type, sandbox: ep.startsWith('sandbox@'), appIdTail: String(ch.token || '').slice(-4) };
+    } catch {
+        return { configured: false };
+    }
+}
+
 async function sendBotText(title: string, content: string, label = '机器人通知'): Promise<{ ok: boolean, msg?: string }> {
     const ch = getQQBotChannel();
     if (!ch) {
@@ -178,6 +192,7 @@ async function notifyAccountEvent(accountId: string, event: 'online' | 'codeInva
     try {
         const cfg = userStore.getUserPushConfig(ownerId);
         if (!cfg) return false;
+        if (cfg.notifyEnabled === false) return false;
         if (cfg.notificationTypes && cfg.notificationTypes[event] === false) return false;
         if (!enabledChannelsOf(cfg).length) return false;
         return await notifyUserEvent(ownerId, {
@@ -294,14 +309,17 @@ async function checkExpiringUsers(cfg: any, today: string): Promise<void> {
             throttleMs: 20 * 3600 * 1000,
             label: '到期提醒',
         });
-        // 同时提醒用户本人（发到他自己配置的推送渠道；没配置就跳过）
-        await notifyUserEvent(String(user.id), {
-            title: '账号即将到期提醒',
-            content: `你的账号 ${user.username} 将在约 ${hours} 小时后到期（${fmtTime(Number(user.expiresAt))}），到期后请使用新卡密续期。`,
-            key: `expire:${today}`,
-            throttleMs: 20 * 3600 * 1000,
-            label: '到期提醒',
-        });
+        // 同时提醒用户本人（发到他自己配置的推送渠道；没配置 / 关了用户通知或到期提醒就跳过）
+        const userCfg = userStore.getUserPushConfig(String(user.id));
+        if (userCfg && userCfg.notifyEnabled !== false && userCfg.notificationTypes?.expire !== false) {
+            await notifyUserEvent(String(user.id), {
+                title: '账号即将到期提醒',
+                content: `你的账号 ${user.username} 将在约 ${hours} 小时后到期（${fmtTime(Number(user.expiresAt))}），到期后请使用新卡密续期。`,
+                key: `expire:${today}`,
+                throttleMs: 20 * 3600 * 1000,
+                label: '到期提醒',
+            });
+        }
     }
 }
 
@@ -404,7 +422,7 @@ async function pollLedgerOnce(): Promise<number> {
                 }
                 else {
                     const userCfg = userStore.getUserPushConfig(ownerId);
-                    if (userCfg && userCfg.notificationTypes && userCfg.notificationTypes.ledger !== false && enabledChannelsOf(userCfg).length) {
+                    if (userCfg && userCfg.notifyEnabled !== false && userCfg.notificationTypes && userCfg.notificationTypes.ledger !== false && enabledChannelsOf(userCfg).length) {
                         if (await notifyUserEvent(ownerId, { ...card, key: `ledger:${id}:${maxTs}`, label: '流水推送' })) pushed++;
                     }
                 }
@@ -456,6 +474,7 @@ module.exports = {
     setStatusProvider,
     getQQBotChannel,
     qqbotChannelStatus,
+    userQQBotChannelStatus,
     sendBotText,
     notifyEvent,
     notifyAccountEvent,

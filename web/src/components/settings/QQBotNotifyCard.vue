@@ -1,10 +1,15 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import api from '@/api'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import { useToastStore } from '@/stores/toast'
+import { useUserStore } from '@/stores/user'
 
 const toast = useToastStore()
+const userStore = useUserStore()
+const isAdmin = computed(() => userStore.isAdmin)
+// 普通用户可选的自己账号相关事件（上级通知里没有「新用户/免费领取/安全告警/每日播报」这些管理类事件）
+const USER_EVENT_KEYS = ['online', 'codeInvalid', 'ledger', 'expire']
 
 const loading = ref(false)
 const saving = ref(false)
@@ -20,10 +25,12 @@ const previewKind = ref<'digest' | 'event'>('digest')
 const previewMode = ref<'html' | 'markdown'>('html')
 const previewing = ref(false)
 async function loadPreview(kind: 'digest' | 'event' = previewKind.value) {
+  // 普通用户只能看事件样例（每日播报里的账号/用户统计是管理员数据）
+  const safeKind: 'digest' | 'event' = isAdmin.value ? kind : 'event'
   previewing.value = true
-  previewKind.value = kind
+  previewKind.value = safeKind
   try {
-    const { data } = await api.get('/api/admin/notify/preview', { params: { kind }, skipErrorToast: true } as any)
+    const { data } = await api.get('/api/admin/notify/preview', { params: { kind: safeKind }, skipErrorToast: true } as any)
     if (data?.ok && data.data)
       preview.value = data.data
     else
@@ -49,7 +56,7 @@ const form = reactive({
   expireHours: 24,
 })
 
-const EVENT_OPTIONS = [
+const ALL_EVENT_OPTIONS = [
   { key: 'online', label: '账号上线通知', desc: '账号连接成功、或掉线后重连成功时提醒' },
   { key: 'codeInvalid', label: '登录失效提醒', desc: '登录 Code 过期（WS 400），需要更新 Code 或重新扫码时提醒' },
   { key: 'register', label: '新用户注册通知', desc: '有新用户用卡密注册成功时提醒' },
@@ -60,10 +67,15 @@ const EVENT_OPTIONS = [
   { key: 'digest', label: '每日定时播报', desc: '每天定时推送一份运行简报：账号在线状态、登录/安全、用户、卡密、免费领取' },
 ] as const
 
+// 管理员看到全部事件；普通用户只看到自己账号相关的（上线 / 登录失效 / 流水 / 到期）
+const eventOptions = computed(() => isAdmin.value
+  ? ALL_EVENT_OPTIONS
+  : ALL_EVENT_OPTIONS.filter(opt => USER_EVENT_KEYS.includes(opt.key)))
+
 function apply(d: any) {
   const c = d?.config || {}
   form.enabled = c.enabled !== false
-  for (const opt of EVENT_OPTIONS) {
+  for (const opt of ALL_EVENT_OPTIONS) {
     if (c.events && typeof c.events[opt.key] === 'boolean')
       form.events[opt.key] = c.events[opt.key]
   }
@@ -156,12 +168,20 @@ onMounted(() => { void load() })
       <span v-if="channel.configured" class="rounded bg-emerald-50 px-1.5 py-0.5 text-xs text-emerald-700">已复用「离线提醒」里的 QQ 官方机器人渠道<template v-if="channel.appIdTail">（AppID 尾号 {{ channel.appIdTail }}）</template></span>
       <span v-else class="rounded bg-amber-50 px-1.5 py-0.5 text-xs text-amber-700">未配置 QQ 官方机器人渠道</span>
     </div>
-    <p class="mb-3 text-xs text-gray-500">
+    <p v-if="isAdmin" class="mb-3 text-xs text-gray-500">
       除了「下线提醒」，同一个 QQ 机器人还能推送这些事件（全部发到管理员的 QQ）。推送凭据沿用上方「离线提醒 → 推送渠道 → QQ 官方机器人」里保存的 AppID / AppSecret / 目标，不需要重复填写。
+    </p>
+    <p v-else class="mb-3 text-xs text-gray-500">
+      把你名下账号的这些通知推送到你自己的 QQ：推送凭据沿用上方「离线提醒 → 推送渠道 → QQ 官方机器人」里你自己绑定的 AppID / AppSecret / 目标，不需要重复填写；只发给你自己，不影响管理员和其他用户。
     </p>
 
     <p v-if="!channel.configured" class="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700">
-      还没有可用的 QQ 机器人渠道：请先在上面「离线提醒」的推送渠道里选择「QQ 官方机器人」，扫码获取 AppID / AppSecret 并保存启用，再回来开启事件通知。
+      <template v-if="isAdmin">
+        还没有可用的 QQ 机器人渠道：请先在上面「离线提醒」的推送渠道里选择「QQ 官方机器人」，扫码获取 AppID / AppSecret 并保存启用，再回来开启事件通知。
+      </template>
+      <template v-else>
+        你还没有可用的 QQ 机器人渠道：请先在上面「离线提醒」的推送渠道里选择「QQ 官方机器人」，用你自己的 QQ 扫码获取 AppID / AppSecret 并点「保存离线提醒设置」，再回来开启事件通知。
+      </template>
     </p>
 
     <div class="mb-3 flex flex-wrap items-center gap-4 text-sm">
@@ -173,7 +193,7 @@ onMounted(() => { void load() })
 
     <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
       <label
-        v-for="opt in EVENT_OPTIONS"
+        v-for="opt in eventOptions"
         :key="opt.key"
         class="flex cursor-pointer items-start gap-2 rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-gray-700"
       >
@@ -185,7 +205,7 @@ onMounted(() => { void load() })
       </label>
     </div>
 
-    <div class="mt-3 flex flex-wrap items-end gap-4 text-xs text-gray-500">
+    <div v-if="isAdmin" class="mt-3 flex flex-wrap items-end gap-4 text-xs text-gray-500">
       <label class="flex flex-col gap-1">
         每日播报时间
         <input v-model="form.digestTime" type="time" class="rounded-md border border-gray-300 bg-transparent px-2 py-1.5 text-sm dark:border-gray-600">
@@ -199,7 +219,7 @@ onMounted(() => { void load() })
     <div class="mt-3 flex flex-wrap gap-2">
       <BaseButton variant="primary" size="sm" :loading="saving" class="w-full sm:w-auto" @click="save">保存通知设置</BaseButton>
       <BaseButton variant="secondary" size="sm" :loading="testing" class="w-full sm:w-auto" @click="sendTest">发送测试消息</BaseButton>
-      <BaseButton variant="secondary" size="sm" :loading="digesting" class="w-full sm:w-auto" @click="sendDigest">立即发送播报预览</BaseButton>
+      <BaseButton v-if="isAdmin" variant="secondary" size="sm" :loading="digesting" class="w-full sm:w-auto" @click="sendDigest">立即发送播报预览</BaseButton>
     </div>
 
     <!-- 发送结果常驻显示：成功看 QQ；失败会给出腾讯接口的原始原因与处理建议 -->
@@ -227,6 +247,7 @@ onMounted(() => { void load() })
       <div class="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs">
         <span class="font-medium text-[var(--text-2)]">消息样式预览</span>
         <button
+          v-if="isAdmin"
           type="button"
           class="rounded-md border px-2 py-1"
           :class="previewKind === 'digest' && preview ? 'border-blue-500 text-blue-600' : 'border-gray-300 text-gray-500 dark:border-gray-600'"

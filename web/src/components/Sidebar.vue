@@ -175,10 +175,14 @@ const navGroups = computed(() => {
   return [{ key: 'main', label: '', items: main }, ...groups].filter(group => group.items.length)
 })
 
-// 牧场场景没有可配置的品牌名，整站按场景换皮时固定用牧场标题。
-const brand = computed(() => (scene.value === 'ranch'
-  ? SCENE_BRAND.ranch
-  : { title: appStore.loginPageConfig.title || SCENE_BRAND.farm.title, subtitle: SCENE_BRAND.farm.subtitle }))
+// 牧场 / 餐厅场景没有可配置的品牌名，整站按场景换皮时固定用对应场景标题。
+const brand = computed(() => {
+  if (scene.value === 'ranch')
+    return SCENE_BRAND.ranch
+  if (scene.value === 'restaurant')
+    return SCENE_BRAND.restaurant
+  return { title: appStore.loginPageConfig.title || SCENE_BRAND.farm.title, subtitle: SCENE_BRAND.farm.subtitle }
+})
 
 const hasActiveMysteryOffer = computed(() => {
   const offer = mysteryOffer.value

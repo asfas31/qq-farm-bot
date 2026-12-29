@@ -35,6 +35,7 @@ export const menuRoutes: MenuItem[] = [
   {
     path: '',
     name: 'dashboard',
+    scenes: ['farm', 'ranch'],
     label: '概览',
     description: '账号运行状态、资产与实时日志',
     icon: 'i-carbon-chart-pie',
@@ -43,6 +44,7 @@ export const menuRoutes: MenuItem[] = [
   {
     path: 'personal',
     name: 'personal',
+    scenes: ['farm', 'ranch'],
     label: '个人',
     description: '地块、背包与任务',
     icon: 'i-carbon-user',
@@ -52,6 +54,7 @@ export const menuRoutes: MenuItem[] = [
   {
     path: 'friends',
     name: 'friends',
+    scenes: ['farm', 'ranch'],
     label: '好友',
     description: '好友农场、互动记录与黑名单',
     icon: 'i-carbon-user-multiple',
@@ -61,8 +64,8 @@ export const menuRoutes: MenuItem[] = [
   {
     path: 'pet',
     name: 'pet',
-    label: '宠物',
     scenes: ['farm'],
+    label: '宠物',
     description: '守护伙伴与狗粮补给',
     icon: 'i-fas-paw',
     component: () => import('@/views/Pet.vue'),
@@ -71,6 +74,7 @@ export const menuRoutes: MenuItem[] = [
   {
     path: 'activity',
     name: 'activity',
+    scenes: ['farm', 'ranch'],
     label: '活动',
     description: '限时活动、进度与奖励',
     icon: 'i-carbon-gift',
@@ -80,6 +84,7 @@ export const menuRoutes: MenuItem[] = [
   {
     path: 'restaurant',
     name: 'restaurant',
+    scenes: ['restaurant'],
     label: '概览',
     description: '餐厅经营概览：等级、订单、菜谱与员工状态',
     icon: 'i-carbon-restaurant',
@@ -89,6 +94,7 @@ export const menuRoutes: MenuItem[] = [
   {
     path: 'restaurant/personal',
     name: 'restaurant-personal',
+    scenes: ['restaurant'],
     label: '餐厅个人',
     description: '餐厅信息、称号、装修度与菜品展示',
     icon: 'i-carbon-user-avatar',
@@ -98,6 +104,7 @@ export const menuRoutes: MenuItem[] = [
   {
     path: 'restaurant/recipes',
     name: 'restaurant-recipes',
+    scenes: ['restaurant'],
     label: '菜谱',
     description: '菜系、菜谱研发与菜品补货上架',
     icon: 'i-carbon-catalog',
@@ -107,6 +114,7 @@ export const menuRoutes: MenuItem[] = [
   {
     path: 'restaurant/staff',
     name: 'restaurant-staff',
+    scenes: ['restaurant'],
     label: '员工',
     description: '员工雇佣、工资领取与学艺派遣',
     icon: 'i-carbon-user-multiple',
@@ -116,6 +124,7 @@ export const menuRoutes: MenuItem[] = [
   {
     path: 'restaurant/build',
     name: 'restaurant-build',
+    scenes: ['restaurant'],
     label: '装修',
     description: '餐厅布局、家具升级与皮肤',
     icon: 'i-carbon-tools',
@@ -125,6 +134,7 @@ export const menuRoutes: MenuItem[] = [
   {
     path: 'restaurant/friends',
     name: 'restaurant-friends',
+    scenes: ['restaurant'],
     label: '餐厅好友',
     description: '好友餐厅拜访、偷菜与互助',
     icon: 'i-carbon-user-multiple',
@@ -134,6 +144,7 @@ export const menuRoutes: MenuItem[] = [
   {
     path: 'restaurant/mall',
     name: 'restaurant-mall',
+    scenes: ['restaurant'],
     label: '餐厅商城',
     description: '餐厅商城、道具与每日礼包',
     icon: 'i-carbon-shopping-cart',
@@ -143,6 +154,7 @@ export const menuRoutes: MenuItem[] = [
   {
     path: 'restaurant/plugins',
     name: 'restaurant-plugins',
+    scenes: ['restaurant'],
     label: '餐厅活动',
     description: '餐厅活动插件：餐厅相聚、开业大吉、爆单计划',
     icon: 'i-carbon-gift',
@@ -152,6 +164,7 @@ export const menuRoutes: MenuItem[] = [
   {
     path: 'shop',
     name: 'shop',
+    scenes: ['farm', 'ranch'],
     label: '商城',
     description: '种子、道具与装扮',
     icon: 'i-carbon-shopping-cart',
@@ -161,6 +174,7 @@ export const menuRoutes: MenuItem[] = [
   {
     path: 'illustrated',
     name: 'illustrated',
+    scenes: ['farm', 'ranch'],
     label: '图鉴',
     description: '收录进度与藏品',
     icon: 'i-carbon-book',
@@ -170,8 +184,8 @@ export const menuRoutes: MenuItem[] = [
   {
     path: 'analytics',
     name: 'analytics',
-    label: '分析',
     scenes: ['farm'],
+    label: '分析',
     description: '作物数据与种植策略',
     icon: 'i-carbon-analytics',
     component: () => import('@/views/Analytics.vue'),
@@ -180,6 +194,7 @@ export const menuRoutes: MenuItem[] = [
   {
     path: 'currency-ledger',
     name: 'currencyLedger',
+    scenes: ['farm', 'ranch'],
     label: '流水',
     description: '货币收支与产出记录',
     icon: 'i-carbon-receipt',

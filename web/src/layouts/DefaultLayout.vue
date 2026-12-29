@@ -34,7 +34,7 @@ const availablePaths = computed(() => new Set(
 
 watch([() => router.currentRoute.value.path, scene] as const, ([path]) => {
   if (!availablePaths.value.has(path))
-    router.replace('/personal')
+    router.replace(scene.value === 'restaurant' ? '/restaurant' : '/personal')
 }, { immediate: true })
 
 onUnmounted(() => {

@@ -624,29 +624,23 @@ async function autoCleanSocial(restaurant: any): Promise<number> {
 }
 
 /**
- * 自动好友餐厅互动：好友餐厅 SocialFriendBrief 标记 can_mooch（可偷菜）时偷菜；
- * 标记 can_clean_trash（可帮清垃圾）时帮好友清理垃圾（cleanTrash 传空列表由服务端清理全部垃圾）。
- * 每个好友失败后冷却 30 分钟，每轮最多处理一批（偷菜 12 次 / 清垃圾 12 次）并间隔 300ms，避免触发限流。
+ * 自动好友餐厅互动：好友餐厅 SocialFriendBrief 标记 can_clean_trash（可帮清垃圾）时帮好友清理垃圾
+ * （cleanTrash 传空列表由服务端清理全部垃圾）。每个好友失败后冷却 30 分钟，每轮最多处理 12 次并间隔 300ms。
+ * 说明：moochDish（蹭饭）服务端要求“先进入好友餐厅”（1054604），当前协议没有可用的进入好友餐厅接口，
+ * 盲目调用只会每轮失败刷警告，因此这里不自动蹭饭，只执行可用的帮清垃圾。
  */
 async function autoFriendInteract(): Promise<string> {
     if (isFeatureBlocked('friends')) return '';
     const friends = await service.getFriendsPlain();
     const now = Date.now();
-    let mooch = 0;
     let clean = 0;
     for (const friend of friends) {
         const social = friend?.restaurant?.social;
         const gid = toNum(friend?.gid);
-        if (!social || !gid) continue;
+        if (!social || !gid || !social.can_clean_trash) continue;
         if ((friendInteractBlocked.get(gid) || 0) > now) continue;
-        if (!social.can_mooch && !social.can_clean_trash) continue;
         try {
-            if (social.can_mooch && mooch < 12) {
-                await execute('moochDish', { hostGid: gid });
-                mooch++;
-                await new Promise(resolve => setTimeout(resolve, 300));
-            }
-            if (social.can_clean_trash && clean < 12) {
+            if (clean < 12) {
                 await execute('cleanTrash', { hostGid: gid, trashIds: [] });
                 clean++;
                 await new Promise(resolve => setTimeout(resolve, 300));
@@ -661,11 +655,8 @@ async function autoFriendInteract(): Promise<string> {
             noteError('好友餐厅互动', error);
         }
     }
-    if (!mooch && !clean) return '';
-    const parts: string[] = [];
-    if (mooch) parts.push(`偷菜 ${mooch}`);
-    if (clean) parts.push(`帮清垃圾 ${clean}`);
-    const text = parts.join('、');
+    if (!clean) return '';
+    const text = `帮清垃圾 ${clean}`;
     log('餐厅', `好友餐厅互动：${text}`, { module: 'restaurant', event: 'restaurant_friend_interact', result: 'ok' });
     return text;
 }

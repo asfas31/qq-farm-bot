@@ -141,7 +141,7 @@ const RESTAURANT_SWITCHES = [
   { key: 'restaurant_auto_trust_check', label: '自动应答信任检查', desc: '收到好友店主发起的信任检查时，按当前检查公布的收益表为员工方选收益最高的一项并自动已读结果；不主动发起、不耗道具。' },
   { key: 'restaurant_auto_use_takeout', label: '自动使用外卖道具', desc: '背包有外卖道具时自动使用换取菜品收益。' },
   { key: 'restaurant_auto_clean_social', label: '自动清理餐厅社交物品', desc: '好友在餐厅放置的互动道具到期前自动清理。' },
-  { key: 'restaurant_auto_friend_interact', label: '自动好友餐厅互动', desc: '好友餐厅可偷菜时自动偷菜（moochDish），可清垃圾时帮好友清理垃圾（cleanTrash），每次巡查各好友最多处理一批。' },
+  { key: 'restaurant_auto_friend_interact', label: '自动好友餐厅互动（帮清垃圾）', desc: '好友餐厅有垃圾可清理时自动帮好友清理（cleanTrash），每次巡查最多处理 12 次。蹭饭 moochDish 需要先进入好友餐厅，当前协议无法自动进入，暂不自动蹭饭。' },
   { key: 'restaurant_event_claim', label: '自动领取活动奖励', desc: '自动领取开业大吉任务/里程碑、餐厅相聚邀请礼等活动奖励。' },
   { key: 'restaurant_auto_tasks', label: '自动领取餐厅任务', desc: '餐厅任务可领时自动领取。' },
   { key: 'restaurant_auto_daily_gift', label: '自动领取每日礼包', desc: '餐厅每日免费礼包自动领取。' },

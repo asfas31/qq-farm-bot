@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="soilTop" x1="12" y1="30" x2="52" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#b98349"/>
+      <stop offset="1" stop-color="#7c4e24"/>
+    </linearGradient>
+    <linearGradient id="soilSide" x1="8" y1="42" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7d4f25"/>
+      <stop offset="1" stop-color="#533214"/>
+    </linearGradient>
+    <linearGradient id="leafL" x1="18" y1="16" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#98ec65"/>
+      <stop offset="1" stop-color="#3ca744"/>
+    </linearGradient>
+    <linearGradient id="leafR" x1="32" y1="12" x2="48" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7be25b"/>
+      <stop offset="1" stop-color="#28893a"/>
+    </linearGradient>
+  </defs>
+  <path d="M8 43 L32 30 L56 43 L56 47 L32 59 L8 47 Z" fill="url(#soilSide)" stroke="#4f2d11" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M8 42 L32 29 L56 42 L32 55 Z" fill="url(#soilTop)" stroke="#5b3516" stroke-width="2.5" stroke-linejoin="round"/>
+  <ellipse cx="32" cy="41.5" rx="7" ry="3.2" fill="#5e3717" opacity="0.5"/>
+  <path d="M32 41 V22" stroke="#2c7a35" stroke-width="4" stroke-linecap="round"/>
+  <path d="M32 31 C22 31 15 26 16 17 C24 16 30 22 32 31 Z" fill="url(#leafL)" stroke="#23662c" stroke-width="2.4" stroke-linejoin="round"/>
+  <path d="M32 27 C34 18 41 12 49 14 C49 23 42 29 32 27 Z" fill="url(#leafR)" stroke="#23662c" stroke-width="2.4" stroke-linejoin="round"/>
+  <ellipse cx="22.5" cy="21" rx="3.2" ry="1.6" transform="rotate(-24 22.5 21)" fill="#ffffff" opacity="0.48"/>
+  <ellipse cx="41.5" cy="18" rx="3.4" ry="1.7" transform="rotate(-22 41.5 18)" fill="#ffffff" opacity="0.46"/>
+</svg>

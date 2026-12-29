@@ -95,6 +95,10 @@ function createDataProvider(options: DataProviderOptions) {
         // 活动插件（core/plugins/*）经这里调用 worker 侧插件 automation.api（如 cantingXiangjuGetState）
         callWorkerApi: (accountRef: string, method: string, ...args: any[]) =>
             callWorkerApi(resolveAccountRefId(accountRef), method, ...args),
+        // 餐厅经营工作空间（餐厅页面数据 / 手动操作 / 活动领奖）
+        getRestaurantPage: (accountRef: string, page = 'overview') => callWorkerApi(resolveAccountRefId(accountRef), 'getRestaurantPage', page),
+        operateRestaurant: (accountRef: string, action: string, input: unknown = {}) => callWorkerApi(resolveAccountRefId(accountRef), 'operateRestaurant', action, input),
+        claimRestaurantEvents: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimRestaurantEvents'),
 
         getStatus: (accountRef: string) => {
             const accountId = resolveAccountRefId(accountRef);

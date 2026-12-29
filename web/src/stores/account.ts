@@ -167,3 +167,14 @@ export const useAccountStore = defineStore('account', () => {
     setCurrentAccount,
   }
 })
+
+export function getAccountLoginLabel(account?: any) {
+  const platform = account?.platform === 'wx' ? '微信' : account?.platform === 'qq' ? 'QQ' : ''
+  switch (account?.loginSource) {
+    case 'code': return '微信 · Code'
+    case 'yyb': return '微信 · 应用宝'
+    case 'pcmgr': return '微信 · 腾讯电脑管家'
+    case 'gameassist': return '微信 · 手游助手'
+    default: return platform
+  }
+}

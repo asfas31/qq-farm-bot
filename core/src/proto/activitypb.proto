@@ -440,6 +440,9 @@ message YshfShareRequest {
 message ActivityData {
     ActivityBodyMilkTea milk_tea = 121;
     ActivityBodyGrowthFund growth_fund = 122;
+    // 餐厅场景通用活动（开业大吉 type30=任务 124；餐厅相聚 type34=邀请礼 131）
+    ActivityBodyTask task = 124;
+    ActivityBodyInviteGift invite_gift = 131;
     ActivityBodyWishSign wish_sign = 119;
     ActivityBodyShareReward share_reward = 120;
     ActivityBodyWish wish = 133;
@@ -566,6 +569,79 @@ message ActivityWindow {
     string name = 2;
     int64 begin_time = 3;
     int64 end_time = 4;
+}
+
+// ============ 通用活动任务与邀请礼（餐厅场景：开业大吉 / 餐厅相聚 / 爆单计划等） ============
+message TaskInfo {
+    int64 task_id = 1;
+    int64 progress = 2;
+    int64 target = 3;
+    int32 status = 4;
+    repeated corepb.Item reward = 5;
+    string desc = 6;
+    int64 unlock_day = 7;
+}
+
+message TaskTierInfo {
+    int64 tier_id = 1;
+    int64 threshold = 2;
+    repeated corepb.Item reward = 3;
+    int32 status = 4;
+}
+
+message ActivityBodyTask {
+    repeated TaskInfo tasks = 1;
+    int64 tier_points = 2;
+    repeated TaskTierInfo tiers = 3;
+}
+
+message TaskClaimReq { int64 task_id = 1; }
+message TaskClaimRsp {
+    repeated int64 claimed_task_ids = 1;
+    repeated corepb.Item awards = 2;
+}
+
+message TaskTierClaimReq { int64 tier_id = 1; }
+message TaskTierClaimRsp {
+    repeated int64 claimed_tier_ids = 1;
+    repeated corepb.Item awards = 2;
+}
+
+message InviteGiftTierInfo {
+    int64 tier_id = 1;
+    int64 required_invites = 2;
+    repeated corepb.Item reward = 3;
+    int32 status = 4;
+    int64 progress = 5;
+}
+
+message ActivityBodyInviteGift {
+    int64 valid_invites = 1;
+    repeated InviteGiftTierInfo tiers = 2;
+}
+
+message InviteGiftClaimAllReq { repeated int64 tier_ids = 1; }
+message InviteGiftClaimAllRsp {
+    repeated int64 claimed_tier_ids = 1;
+    repeated corepb.Item awards = 2;
+}
+
+// 注：名称与餐厅活动服务的 rpcActivity 调用保持一致（OperateRequest / OperateReply）。
+message OperateRequest {
+    int64 id = 1;
+    int64 cmd = 2;
+    TaskClaimReq task_claim = 182;
+    TaskTierClaimReq task_tier_claim = 183;
+    InviteGiftClaimAllReq invite_gift_claim_all = 210;
+}
+
+message OperateReply {
+    int64 id = 1;
+    int64 cmd = 2;
+    ActivityData activity = 3;
+    TaskClaimRsp task_claim = 182;
+    TaskTierClaimRsp task_tier_claim = 183;
+    InviteGiftClaimAllRsp invite_gift_claim_all = 210;
 }
 
 message ActivityListRequest { int32 game_scene_id = 1; }

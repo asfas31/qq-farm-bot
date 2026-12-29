@@ -227,6 +227,35 @@ try {
     logWarn('插件', `活动插件宿主初始化失败：${error?.message || error}`);
 }
 
+// 餐厅经营自动化（来自 602832789/qq-farm-bot）：订单/补货/研发/员工/活动领奖等
+let restaurantAutomation: any = null;
+try {
+    restaurantAutomation = require('../services/restaurant/automation');
+} catch (error: any) {
+    logWarn('餐厅', `餐厅自动化模块加载失败：${error?.message || error}`);
+}
+
+function stopRestaurantTimer(): void {
+    workerScheduler.clear('restaurant_initial');
+    workerScheduler.clear('restaurant_interval');
+}
+
+function startRestaurantTimer(): void {
+    if (!restaurantAutomation) return;
+    stopRestaurantTimer();
+    if (!session.loginReady) return;
+    const tick = () => {
+        if (!session.loginReady) return;
+        try {
+            const due = restaurantAutomation.nextRunAt();
+            if (Date.now() < due) return;
+        } catch {}
+        runExclusiveAutomationTask('restaurant_routine', () => restaurantAutomation.run()).catch(() => null);
+    };
+    workerScheduler.setTimeoutTask('restaurant_initial', 45_000, tick);
+    workerScheduler.setIntervalTask('restaurant_interval', 30_000, tick);
+}
+
 let illustratedRoutineQueued = false;
 
 // 农场图鉴没有可靠的奖励推送：挂在 30 秒例程里按账号节流，每五分钟核对一次。
@@ -558,6 +587,7 @@ async function runStartupSequence(canContinue: () => boolean = () => session.log
         startQingMeiTimer();
         startTravelTimer(workerScheduler, () => session.loginReady);
         startPetCareTimer(workerScheduler, () => session.loginReady);
+        startRestaurantTimer();
     } catch (e: any) {
         log('系统', `登录启动序列执行失败: ${e.message}`, { module: 'system', event: '启动序列', result: 'error' });
     }
@@ -844,6 +874,12 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {  
     const ranchChanged = Object.keys(nextRanchAuto).some((key: string) => key.startsWith('ranch_')
         && JSON.stringify((nextRanchAuto as any)[key]) !== JSON.stringify((prevAuto as any)[key]));
     if (ranchChanged) ranchAutomation.resetSchedule();
+    const restaurantChanged = Object.keys(nextRanchAuto).some((key: string) => key.startsWith('restaurant_')
+        && JSON.stringify((nextRanchAuto as any)[key]) !== JSON.stringify((prevAuto as any)[key]));
+    if (restaurantChanged) {
+        if (restaurantAutomation) restaurantAutomation.resetSchedule();
+        if (session.loginReady) startRestaurantTimer();
+    }
     if (rev > appliedConfigRevision) appliedConfigRevision = rev;
 
     // 优先使用本次下发的间隔，避免 worker 内部 store 漂移导致回退默认值
@@ -887,6 +923,7 @@ function applyRuntimeConfig(snapshot: any, syncNow: boolean = false): number {  
             startCloseFriendTimer();
             startSolarTermClaimTimer();
             startQingMeiTimer();
+            startRestaurantTimer();
             if (!!prevAuto?.star_solar_claim !== !!nextAuto?.star_solar_claim) {
                 // 刚打开就查一次：节令窗口只有几天，不该为了等一个半小时的间隔错过可领的。
                 workerScheduler.setTimeoutTask('solar_term_claim_after_save', 800, () => {

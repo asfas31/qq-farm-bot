@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="milkBody" x1="18" y1="16" x2="46" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#d8ecf7"/>
+    </linearGradient>
+    <linearGradient id="capGrad" x1="20" y1="8" x2="44" y2="18" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#74c0fc"/>
+      <stop offset="1" stop-color="#228be6"/>
+    </linearGradient>
+  </defs>
+  <path d="M24 14 H40 V22 L46 31 V50 C46 53.3 43.3 56 40 56 H24 C20.7 56 18 53.3 18 50 V31 L24 22 Z" fill="url(#milkBody)" stroke="#3b6e8c" stroke-width="2.5" stroke-linejoin="round"/>
+  <rect x="21" y="9" width="22" height="8" rx="3.5" fill="url(#capGrad)" stroke="#1b5e99" stroke-width="2.3"/>
+  <rect x="20" y="34" width="24" height="11" rx="2" fill="#e7f5ff"/>
+  <path d="M20 35 H44 M20 44 H44" stroke="#74c0fc" stroke-width="2"/>
+  <circle cx="32" cy="39.5" r="3" fill="#4dabf7"/>
+  <rect x="24" y="25" width="3.5" height="6" rx="1.7" fill="#ffffff" opacity="0.8"/>
+</svg>

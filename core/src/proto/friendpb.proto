@@ -4,6 +4,7 @@ package gamepb.friendpb;
 
 import "avatarframepb.proto";
 import "weatherpb.proto";
+import "restaurantpb.proto";
 
 // ============ 好友农场摘要信息 ============
 message Plant {
@@ -38,6 +39,12 @@ message BigFarmStatus {
 // 界面「Lv59 / ♡50」的好友是唯一带 GameFriend field 29 的条目，内容为 `18 32` = {3:50}；
 // 其余 6 位好友都没有该字段。field 3 判为亲密度值，1/2 号位无样本，暂不建模。
 // 该好友是密友互动道具自动化的固定目标，亲密度未达 100，因此「可建立关系」候选为空。
+message FriendRestaurant {
+    gamepb.restaurantpb.RestaurantBrief restaurant = 1;
+    gamepb.restaurantpb.StudyFriendBrief study = 2;
+    gamepb.restaurantpb.SocialFriendBrief social = 3;
+}
+
 message FriendIntimacy {
     int64 value = 3;
 }
@@ -67,6 +74,8 @@ message GameFriend {
     // 自己那条不下发。用于牧场好友按等级从高到低安排拜访与抚摸。
     int64 big_farm_level = 25;
     FriendIntimacy intimacy = 29;
+    // 好友餐厅信息（餐厅个人/好友页展示：餐厅简报、学艺、社交）
+    FriendRestaurant restaurant = 101;
     // field 11 reserved
     // Illustrated illustrated = 12;  // 略
     // repeated AvatarFrame equip_avatar_frames = 13;  // 略

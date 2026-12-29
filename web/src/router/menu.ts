@@ -1,6 +1,6 @@
 import type { GameScene } from '@/stores/scene'
 
-export type MenuGroup = 'farm' | 'asset' | 'data' | 'system'
+export type MenuGroup = 'farm' | 'restaurant' | 'asset' | 'data' | 'system'
 
 export interface MenuItem {
   path: string
@@ -20,6 +20,7 @@ export interface MenuItem {
 
 export const MENU_GROUPS: Array<{ key: MenuGroup, label: string }> = [
   { key: 'farm', label: '农事' },
+  { key: 'restaurant', label: '餐厅' },
   { key: 'asset', label: '资产' },
   { key: 'data', label: '数据' },
   { key: 'system', label: '系统' },
@@ -79,11 +80,74 @@ export const menuRoutes: MenuItem[] = [
   {
     path: 'restaurant',
     name: 'restaurant',
-    label: '餐厅',
-    description: '餐厅活动：餐厅相聚、开业大吉、爆单计划',
+    label: '概览',
+    description: '餐厅经营概览：等级、订单、菜谱与员工状态',
     icon: 'i-carbon-restaurant',
+    component: () => import('@/views/RestaurantOverview.vue'),
+    group: 'restaurant',
+  },
+  {
+    path: 'restaurant/personal',
+    name: 'restaurant-personal',
+    label: '餐厅个人',
+    description: '餐厅信息、称号、装修度与菜品展示',
+    icon: 'i-carbon-user-avatar',
+    component: () => import('@/views/RestaurantPersonal.vue'),
+    group: 'restaurant',
+  },
+  {
+    path: 'restaurant/recipes',
+    name: 'restaurant-recipes',
+    label: '菜谱',
+    description: '菜系、菜谱研发与菜品补货上架',
+    icon: 'i-carbon-catalog',
+    component: () => import('@/views/RestaurantRecipes.vue'),
+    group: 'restaurant',
+  },
+  {
+    path: 'restaurant/staff',
+    name: 'restaurant-staff',
+    label: '员工',
+    description: '员工雇佣、工资领取与学艺派遣',
+    icon: 'i-carbon-user-multiple',
+    component: () => import('@/views/RestaurantStaff.vue'),
+    group: 'restaurant',
+  },
+  {
+    path: 'restaurant/build',
+    name: 'restaurant-build',
+    label: '装修',
+    description: '餐厅布局、家具升级与皮肤',
+    icon: 'i-carbon-tools',
+    component: () => import('@/views/RestaurantBuild.vue'),
+    group: 'restaurant',
+  },
+  {
+    path: 'restaurant/friends',
+    name: 'restaurant-friends',
+    label: '餐厅好友',
+    description: '好友餐厅拜访、偷菜与互助',
+    icon: 'i-carbon-user-multiple',
+    component: () => import('@/views/RestaurantFriends.vue'),
+    group: 'restaurant',
+  },
+  {
+    path: 'restaurant/mall',
+    name: 'restaurant-mall',
+    label: '餐厅商城',
+    description: '餐厅商城、道具与每日礼包',
+    icon: 'i-carbon-shopping-cart',
+    component: () => import('@/views/RestaurantMall.vue'),
+    group: 'restaurant',
+  },
+  {
+    path: 'restaurant/plugins',
+    name: 'restaurant-plugins',
+    label: '餐厅活动',
+    description: '餐厅活动插件：餐厅相聚、开业大吉、爆单计划',
+    icon: 'i-carbon-gift',
     component: () => import('@/views/Restaurant.vue'),
-    group: 'farm',
+    group: 'restaurant',
   },
   {
     path: 'shop',

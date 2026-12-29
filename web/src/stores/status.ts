@@ -53,6 +53,13 @@ export const useStatusStore = defineStore('status', () => {
     return !!currentId && !!status.value && statusAccountId.value === currentId
   })
 
+  const currentAccountConnected = computed(() => {
+    const currentId = getCurrentAccountId()
+    return !!currentId
+      && String(status.value?.accountId || '') === currentId
+      && !!status.value?.connection?.connected
+  })
+
   function normalizeStatusPayload(input: any) {
     return (input && typeof input === 'object') ? { ...input } : {}
   }
@@ -371,6 +378,7 @@ export const useStatusStore = defineStore('status', () => {
     status,
     statusAccountId,
     currentStatusReady,
+    currentAccountConnected,
     logs,
     accountLogs,
     dailyGifts,

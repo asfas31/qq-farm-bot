@@ -36,6 +36,7 @@ const { mountQqLoginRoutes } = require('./qq-login-routes');
 const { mountGiftCodeRoutes } = require('./giftcode-routes');
 const { mountCloseFriendRoutes } = require('./close-friend-routes');
 const { mountPluginRoutes } = require('./plugin-routes');
+const { mountRestaurantRoutes } = require('./restaurant-routes');
 const {
     setupSocketIO,
     emitRealtimeStatus: _emitStatus,
@@ -204,6 +205,8 @@ function startAdminServer(dataProvider: any): void {
     mountSystemUpdateRoutes(app, ctx);
     mountGiftCodeRoutes(app, ctx);
     mountCloseFriendRoutes(app, ctx);
+    // 餐厅经营工作空间（协议 + 自动化，来自 602832789/qq-farm-bot）
+    mountRestaurantRoutes(app, ctx);
     // 活动插件（core/plugins/*）：登记插件路由与 /api/plugins、/plugins 静态资源
     mountPluginRoutes(app, ctx);
 

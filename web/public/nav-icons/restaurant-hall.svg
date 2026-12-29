@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="clocheDome" x1="14" y1="20" x2="50" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffe082"/>
+      <stop offset="0.55" stop-color="#f2a23a"/>
+      <stop offset="1" stop-color="#c96b20"/>
+    </linearGradient>
+    <linearGradient id="clochePlate" x1="8" y1="45" x2="56" y2="55" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fffaf0"/>
+      <stop offset="1" stop-color="#e7d6ba"/>
+    </linearGradient>
+  </defs>
+  <!-- Rising steam wisps -->
+  <path d="M25 14 C23.5 11.5 26.5 9.5 25 7" stroke="#f09c48" stroke-width="2.3" stroke-linecap="round"/>
+  <path d="M39 14 C37.5 11.5 40.5 9.5 39 7" stroke="#f09c48" stroke-width="2.3" stroke-linecap="round"/>
+  <!-- Cloche handle knob -->
+  <circle cx="32" cy="18.5" r="4" fill="#ffcf6b" stroke="#6d3512" stroke-width="2.3"/>
+  <!-- Cloche dome -->
+  <path d="M13 46 C13 31.5 21.5 22 32 22 C42.5 22 51 31.5 51 46 Z" fill="url(#clocheDome)" stroke="#6d3512" stroke-width="2.6" stroke-linejoin="round"/>
+  <!-- Specular highlight arc -->
+  <path d="M20.5 39 C21.5 32 25.5 27.5 30 26.5" stroke="#fff9df" stroke-width="2.8" stroke-linecap="round" opacity="0.82"/>
+  <!-- Serving tray -->
+  <rect x="8" y="45.5" width="48" height="7" rx="3.5" fill="url(#clochePlate)" stroke="#6d3512" stroke-width="2.4"/>
+</svg>

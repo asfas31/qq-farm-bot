@@ -68,6 +68,7 @@ async function loadProto(): Promise<void> {
         getResourcePath('proto', 'closefriendpb.proto'),
         getResourcePath('proto', 'iaapb.proto'),
         getResourcePath('proto', 'travelpb.proto'),
+        getResourcePath('proto', 'restaurantpb.proto'),
     ], { keepCase: true });
 
     for (const name of ['MapleGetGroupReply', 'MapleOperateRequest', 'MapleOperateReply']) {
@@ -570,6 +571,22 @@ async function loadProto(): Promise<void> {
     types.ActiviesChangeNotify = root.lookupType('gamepb.activitypb.ActiviesChangeNotify');
     types.SkinChangeNotify = root.lookupType('gamepb.skinpb.SkinChangeNotify');
     types.WeatherChangeNotify = root.lookupType('gamepb.weatherpb.WeatherChangeNotify');
+
+    // 餐厅（场景 3）：Rst* 前缀自动登记 restaurantpb 的全部消息类型
+    types.RestaurantSceneExtData = root.lookupType('gamepb.globalscenepb.RestaurantSceneExtData');
+    try {
+        const rstDefs = root.lookup('gamepb.restaurantpb') as any;
+        for (const definition of (rstDefs && rstDefs.nestedArray) || []) {
+            if (definition instanceof protobufModule.Type) types[`Rst${definition.name}`] = definition as protobuf.Type;
+        }
+    } catch (error: any) {
+        log('系统', `餐厅协议加载失败: ${error?.message || error}`);
+    }
+    // 餐厅活动服务（rpcActivity）使用的通用操作消息
+    types.OperateRequest = root.lookupType('gamepb.activitypb.OperateRequest');
+    types.OperateReply = root.lookupType('gamepb.activitypb.OperateReply');
+    types.ActivityBodyTask = root.lookupType('gamepb.activitypb.ActivityBodyTask');
+    types.ActivityBodyInviteGift = root.lookupType('gamepb.activitypb.ActivityBodyInviteGift');
 
     // Proto 加载完成
     log('系统', 'Protobuf 定义加载完成');

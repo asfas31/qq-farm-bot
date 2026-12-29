@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="scrollPaper" x1="16" y1="10" x2="48" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff8e1"/>
+      <stop offset="1" stop-color="#f2dc9b"/>
+    </linearGradient>
+    <linearGradient id="checkBadge" x1="34" y1="34" x2="54" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#69db7c"/>
+      <stop offset="1" stop-color="#2b8a3e"/>
+    </linearGradient>
+  </defs>
+  <rect x="13" y="10" width="34" height="44" rx="6" fill="url(#scrollPaper)" stroke="#946e2b" stroke-width="2.5"/>
+  <rect x="22" y="6" width="16" height="8" rx="4" fill="#d9a14a" stroke="#7d5318" stroke-width="2.2"/>
+  <path d="M21 24 H39 M21 33 H35 M21 42 H31" stroke="#a87c35" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="44" cy="44" r="11" fill="url(#checkBadge)" stroke="#1f612c" stroke-width="2.3"/>
+  <path d="M39 44 L42.5 47.5 L49.5 40.5" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -692,6 +692,15 @@ export class WorkerApiDispatcher {
                     };
                     break;
                 }
+                case 'getRestaurantPage':
+                    result = await require('../services/restaurant/service').getPage(String(args[0] || 'overview'));
+                    break;
+                case 'operateRestaurant':
+                    result = await require('../services/restaurant/actions').manual(String(args[0] || ''), args[1]);
+                    break;
+                case 'claimRestaurantEvents':
+                    result = await require('../services/restaurant/automation').claimEventsManual();
+                    break;
                 case 'getSchedulers':
                     result = d.getSchedulerRegistrySnapshot();
                     break;

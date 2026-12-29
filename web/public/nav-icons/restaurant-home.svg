@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="restWall" x1="12" y1="28" x2="52" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff7e6"/>
+      <stop offset="1" stop-color="#f2d4a2"/>
+    </linearGradient>
+    <linearGradient id="restAwning" x1="8" y1="14" x2="56" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ff8a5b"/>
+      <stop offset="1" stop-color="#d64a38"/>
+    </linearGradient>
+    <linearGradient id="restRoof" x1="12" y1="8" x2="52" y2="18" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffbe5c"/>
+      <stop offset="1" stop-color="#d97b29"/>
+    </linearGradient>
+    <linearGradient id="restDoor" x1="25" y1="36" x2="39" y2="55" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#d4823d"/>
+      <stop offset="1" stop-color="#944d1e"/>
+    </linearGradient>
+  </defs>
+  <!-- Top signage cornice -->
+  <rect x="14" y="10" width="36" height="9" rx="3" fill="url(#restRoof)" stroke="#6e3315" stroke-width="2.4"/>
+  <!-- Storefront wall -->
+  <rect x="13" y="29" width="38" height="26" rx="4" fill="url(#restWall)" stroke="#6e3a1a" stroke-width="2.5" stroke-linejoin="round"/>
+  <!-- Warm showcase windows -->
+  <rect x="17" y="37" width="8.5" height="9.5" rx="2" fill="#ffe18c" stroke="#6e3a1a" stroke-width="1.9"/>
+  <rect x="38.5" y="37" width="8.5" height="9.5" rx="2" fill="#ffe18c" stroke="#6e3a1a" stroke-width="1.9"/>
+  <!-- Cozy central door -->
+  <path d="M27.5 55 V40.5 C27.5 38 29.5 36.2 32 36.2 C34.5 36.2 36.5 38 36.5 40.5 V55 Z" fill="url(#restDoor)" stroke="#623114" stroke-width="2.1"/>
+  <circle cx="34.2" cy="46.5" r="1.3" fill="#ffe79e"/>
+  <!-- Striped scalloped bistro awning -->
+  <path d="M9 18 H55 L57 29.5 C57 32 54.8 33.8 52.2 33.8 C49.9 33.8 48 32.3 47.4 30.2 C46.8 32.3 44.9 33.8 42.5 33.8 C40.1 33.8 38.2 32.3 37.6 30.2 C37 32.3 35.1 33.8 32 33.8 C28.9 33.8 27 32.3 26.4 30.2 C25.8 32.3 23.9 33.8 21.5 33.8 C19.1 33.8 17.2 32.3 16.6 30.2 C16 32.3 14.1 33.8 11.8 33.8 C9.2 33.8 7 32 7 29.5 Z" fill="url(#restAwning)" stroke="#6e2318" stroke-width="2.4" stroke-linejoin="round"/>
+  <!-- Cream awning stripes -->
+  <path d="M18 19 L17 31.5 M32 19 V32.2 M46 19 L47 31.5" stroke="#fff6e0" stroke-width="4.2" stroke-linecap="round"/>
+  <!-- Base threshold -->
+  <rect x="9" y="53" width="46" height="4.5" rx="2.2" fill="#e8ba78" stroke="#6e3a1a" stroke-width="2"/>
+</svg>

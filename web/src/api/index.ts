@@ -82,4 +82,17 @@ api.interceptors.response.use((response) => {
   return Promise.reject(error)
 })
 
+export function getApiErrorMessage(error: unknown, fallback = '请求失败'): string {
+  const candidate = error as any
+  const data = candidate?.response?.data
+    || (candidate && typeof candidate === 'object' ? candidate : null)
+  const raw = data?.errorMessage
+    || data?.error
+    || data?.message
+    || candidate?.message
+    || (typeof error === 'string' ? error : '')
+  const text = String(raw || '').trim()
+  return text || fallback
+}
+
 export default api

@@ -3,6 +3,7 @@ syntax = "proto3";
 package gamepb.itempb;
 
 import "corepb.proto";
+import "restaurantpb.proto";
 import "plantpb.proto";
 
 // ============ 背包/仓库 ============
@@ -46,6 +47,8 @@ message UseReply {
     UseLandReward land_reward = 5;
     UseSocialReward social_reward = 6;
     RandomPackUseRsp random_pack = 100;
+    // 餐厅道具使用结果（如外卖、食材、学艺道具等）
+    gamepb.restaurantpb.RestaurantItemUseResult restaurant = 810;
 }
 
 message RandomPackUseRsp {

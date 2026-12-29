@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="apronBody" x1="16" y1="14" x2="48" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#6fd19c"/>
+      <stop offset="1" stop-color="#2c8f5e"/>
+    </linearGradient>
+    <linearGradient id="apronPocket" x1="22" y1="36" x2="42" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff8e8"/>
+      <stop offset="1" stop-color="#edd9b4"/>
+    </linearGradient>
+  </defs>
+  <!-- Neck strap -->
+  <path d="M24 22 V15 C24 11 27.6 9 32 9 C36.4 9 40 11 40 15 V22" stroke="#1e5c3d" stroke-width="2.6" stroke-linecap="round"/>
+  <!-- Waist ties -->
+  <path d="M16 32 L9 30 M48 32 L55 30" stroke="#1e5c3d" stroke-width="2.6" stroke-linecap="round"/>
+  <!-- Apron body -->
+  <path d="M22 21 H42 L44 30 C47 32 49 35.5 49 40 V52 C49 54.2 47.2 56 45 56 H19 C16.8 56 15 54.2 15 52 V40 C15 35.5 17 32 20 30 Z" fill="url(#apronBody)" stroke="#1a5437" stroke-width="2.6" stroke-linejoin="round"/>
+  <!-- Front pocket -->
+  <path d="M22 39 H42 V46 C42 48.8 39.8 51 37 51 H27 C24.2 51 22 48.8 22 46 Z" fill="url(#apronPocket)" stroke="#6b4b22" stroke-width="2.1" stroke-linejoin="round"/>
+  <!-- Cute bow badge -->
+  <circle cx="32" cy="29.5" r="2.6" fill="#ffd466" stroke="#6b4212" stroke-width="1.6"/>
+</svg>

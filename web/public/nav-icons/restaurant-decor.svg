@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="lampShade" x1="14" y1="16" x2="50" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffb86c"/>
+      <stop offset="1" stop-color="#e0673a"/>
+    </linearGradient>
+    <linearGradient id="lampGlow" x1="16" y1="36" x2="48" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff1a8" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#ffd06b" stop-opacity="0.18"/>
+    </linearGradient>
+  </defs>
+  <!-- Warm ambient light cone -->
+  <path d="M20 38 L12 54 H52 L44 38 Z" fill="url(#lampGlow)"/>
+  <!-- Pendant cord -->
+  <path d="M32 8 V17" stroke="#6e3a1a" stroke-width="2.8" stroke-linecap="round"/>
+  <rect x="27" y="15" width="10" height="5" rx="2" fill="#e59a4a" stroke="#6e3a1a" stroke-width="2"/>
+  <!-- Lamp shade -->
+  <path d="M13 38 C13 26.5 21 19 32 19 C43 19 51 26.5 51 38 Z" fill="url(#lampShade)" stroke="#6e2918" stroke-width="2.6" stroke-linejoin="round"/>
+  <!-- Warm bulb -->
+  <path d="M26.5 38 C26.5 41.2 29 43.5 32 43.5 C35 43.5 37.5 41.2 37.5 38 Z" fill="#fff3b0" stroke="#7c4711" stroke-width="2"/>
+  <!-- Decorative sparkle -->
+  <circle cx="51" cy="18" r="3" fill="#ffe07d" stroke="#7c4711" stroke-width="1.5"/>
+</svg>

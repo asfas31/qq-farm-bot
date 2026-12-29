@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="restBookCover" x1="12" y1="8" x2="52" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f27d5e"/>
+      <stop offset="1" stop-color="#c44232"/>
+    </linearGradient>
+    <linearGradient id="restBookSpine" x1="10" y1="10" x2="20" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#d45642"/>
+      <stop offset="1" stop-color="#962d22"/>
+    </linearGradient>
+  </defs>
+  <rect x="13" y="9" width="38" height="46" rx="6" fill="url(#restBookCover)" stroke="#681f17" stroke-width="2.6"/>
+  <path d="M13 15 C13 11.7 15.7 9 19 9 H21 V55 H19 C15.7 55 13 52.3 13 49 Z" fill="url(#restBookSpine)" stroke="#681f17" stroke-width="2.2"/>
+  <!-- Cream page edge -->
+  <rect x="17" y="45" width="32" height="7" rx="2.5" fill="#fff7e6" stroke="#681f17" stroke-width="1.8"/>
+  <!-- Fork & spoon emblem on cover -->
+  <circle cx="34.5" cy="29" r="10.5" fill="#fff6e2" stroke="#681f17" stroke-width="2"/>
+  <!-- Fork -->
+  <path d="M30.5 23 V28 M32.5 23 V28 M28.5 23 V27.5 C28.5 29.2 30.5 29.8 30.5 31 V35.5 M32.5 27.5 C32.5 29.2 30.5 29.8 30.5 31" stroke="#b8422a" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Spoon -->
+  <ellipse cx="38.2" cy="25.8" rx="2.3" ry="3.2" fill="#e58634" stroke="#7c3615" stroke-width="1.5"/>
+  <path d="M38.2 29 V35.5" stroke="#7c3615" stroke-width="1.9" stroke-linecap="round"/>
+  <!-- Bookmark ribbon -->
+  <rect x="40" y="9" width="6" height="13" rx="1.5" fill="#ffd15c" stroke="#704210" stroke-width="1.8"/>
+</svg>

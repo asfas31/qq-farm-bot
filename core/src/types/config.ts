@@ -140,6 +140,22 @@ export interface AutomationConfig extends RanchAutomationConfig {
   qingmei_auto_buy_coupon: boolean;
   /** 琼酿换万金：自动用钻石购买特惠商城的永久限购黑布林礼包（默认关闭） */
   qingmei_auto_buy_diamond: boolean;
+  /** 餐厅经营自动化（开关 + 检查间隔 / 补货阈值） */
+  restaurant_auto_orders?: boolean;
+  restaurant_auto_restock?: boolean;
+  restaurant_auto_research?: boolean;
+  restaurant_auto_study?: boolean;
+  restaurant_auto_staff_claim?: boolean;
+  restaurant_auto_hire?: boolean;
+  restaurant_auto_use_takeout?: boolean;
+  restaurant_event_claim?: boolean;
+  restaurant_auto_tasks?: boolean;
+  restaurant_auto_daily_gift?: boolean;
+  restaurant_auto_build?: boolean;
+  restaurant_auto_skin?: boolean;
+  restaurant_check_seconds?: number;
+  restaurant_check_minutes?: number;
+  restaurant_restock_threshold_percent?: number;
 }
 
 export interface IntervalConfig {

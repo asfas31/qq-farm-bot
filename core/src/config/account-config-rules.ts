@@ -126,6 +126,22 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         kaiye_daji_auto_claim: true,
         /** 餐厅插件·爆单计划：自动领每日任务积分与免费档奖励（进阶付费不买） */
         baodan_jihua_auto_claim: true,
+        /** 餐厅经营自动化（来自 602832789/qq-farm-bot 餐厅工作空间） */
+        restaurant_auto_orders: true,
+        restaurant_auto_restock: true,
+        restaurant_auto_research: false,
+        restaurant_auto_study: false,
+        restaurant_auto_staff_claim: true,
+        restaurant_auto_hire: false,
+        restaurant_auto_use_takeout: false,
+        restaurant_event_claim: true,
+        restaurant_auto_tasks: true,
+        restaurant_auto_daily_gift: true,
+        restaurant_auto_build: false,
+        restaurant_auto_skin: false,
+        restaurant_check_seconds: 300,
+        restaurant_check_minutes: 5,
+        restaurant_restock_threshold_percent: 20,
     },
     plantingStrategy: 'max_exp',
     prioritize2x2Crops: false,
@@ -510,6 +526,17 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = DEFAUL
                 // 目标天数同样是数值，落布尔兜底会写成 true。
                 const parsed = Math.floor(Number(v));
                 (cfg.automation as any)[k] = Number.isFinite(parsed) && parsed > 0 ? Math.min(30, parsed) : DEFAULT_ACCOUNT_CONFIG.automation.pet_auto_feed_target_days;
+            } else if (k === 'restaurant_check_seconds') {
+                const parsed = Math.floor(Number(v));
+                cfg.automation.restaurant_check_seconds = Number.isFinite(parsed) ? Math.max(30, Math.min(3600, parsed || 300)) : 300;
+            } else if (k === 'restaurant_check_minutes') {
+                const parsed = Math.floor(Number(v));
+                cfg.automation.restaurant_check_minutes = Number.isFinite(parsed) ? Math.max(1, Math.min(60, parsed || 5)) : 5;
+            } else if (k === 'restaurant_restock_threshold_percent') {
+                const parsed = Math.floor(Number(v));
+                cfg.automation.restaurant_restock_threshold_percent = Number.isFinite(parsed) ? Math.max(1, Math.min(100, parsed || 20)) : 20;
+            } else if (k.startsWith('restaurant_')) {
+                (cfg.automation as any)[k] = !!v;
             } else {
                 (cfg.automation as any)[k] = !!v;
             }

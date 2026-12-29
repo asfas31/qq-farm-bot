@@ -24,7 +24,7 @@ const SWITCHES = [
   { key: 'restaurant_event_claim', label: '自动领取餐厅活动奖励（开业大吉 / 餐厅相聚等）' },
   { key: 'restaurant_auto_tasks', label: '自动领取餐厅任务奖励' },
   { key: 'restaurant_auto_daily_gift', label: '自动领取餐厅每日礼包' },
-  { key: 'restaurant_auto_build', label: '自动推进装修 / 家具升级' },
+  { key: 'restaurant_auto_build', label: '自动装修 / 摆放家具（桌椅/灶台/出餐台/学艺台）/ 升级' },
   { key: 'restaurant_auto_skin', label: '自动装备家具皮肤' },
 ]
 

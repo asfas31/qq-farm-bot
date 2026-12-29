@@ -143,7 +143,7 @@ const RESTAURANT_SWITCHES = [
   { key: 'restaurant_event_claim', label: '自动领取活动奖励', desc: '自动领取开业大吉任务/里程碑、餐厅相聚邀请礼等活动奖励。' },
   { key: 'restaurant_auto_tasks', label: '自动领取餐厅任务', desc: '餐厅任务可领时自动领取。' },
   { key: 'restaurant_auto_daily_gift', label: '自动领取每日礼包', desc: '餐厅每日免费礼包自动领取。' },
-  { key: 'restaurant_auto_build', label: '自动推进装修', desc: '自动升级家具/推进装修目标。' },
+  { key: 'restaurant_auto_build', label: '自动推进装修', desc: '自动摆放仓库里的空闲功能家具（桌椅、灶台、出餐台、学艺台）、扩建餐厅与升级家具。' },
   { key: 'restaurant_auto_skin', label: '自动装备家具皮肤', desc: '自动为家具换上已拥有的更高评分皮肤。' },
 ]
 const restaurantKeys = RESTAURANT_SWITCHES.map(item => item.key)

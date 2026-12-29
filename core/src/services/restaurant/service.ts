@@ -1,9 +1,11 @@
 export {};
 
+const { CONFIG } = require('../../config/config');
 const { types } = require('../../utils/proto');
 const { rpc, rpcActivity, inScene } = require('./transport');
-const { getServerTimeSec, toNum } = require('../../utils/utils');
+const { getServerTimeSec, toNum, toLong } = require('../../utils/utils');
 const { sendMsgAsync } = require('../../utils/network');
+const { getEffectiveKnownQqFriendGids } = require('../friend/gid-manager');
 const warehouse = require('../warehouse');
 const cfg = require('../../config/restaurantConfig');
 const { getItemById, getItemImageById } = require('../../config/gameConfig');
@@ -134,7 +136,31 @@ function filterValidFriends(friends: any[]): any[] {
     });
 }
 
+/**
+ * 场景 3（餐厅）好友列表。
+ * - 微信：FriendService.GetAll { global_scene_id: 3 }
+ * - QQ：QQ 端 GetAll 固定报 1000020 请求参数错误（实测 scene1/3 都一样），必须走
+ *   GetGameFriends（按已知好友 GID 分批，global_scene_id: 3 会带回餐厅信息）
+ */
 async function getFriendsRaw(): Promise<any[]> {
+    if (CONFIG.platform === 'qq') {
+        const gids = (typeof getEffectiveKnownQqFriendGids === 'function' ? getEffectiveKnownQqFriendGids() : [])
+            .map((gid: any) => toNum(gid))
+            .filter((gid: number) => gid > 0);
+        if (!gids.length) return [];
+        const all: any[] = [];
+        for (let offset = 0; offset < gids.length; offset += 35) {
+            const batch = gids.slice(offset, offset + 35);
+            const body = types.GetGameFriendsRequest.encode(types.GetGameFriendsRequest.create({
+                gids: batch.map((gid: number) => toLong(gid)),
+                global_scene_id: 3,
+            })).finish();
+            const { body: replyBody } = await sendMsgAsync('gamepb.friendpb.FriendService', 'GetGameFriends', body);
+            const reply = types.GetAllFriendsReply.decode(replyBody);
+            all.push(...(reply?.game_friends || []));
+        }
+        return filterValidFriends(all);
+    }
     const body = types.GetAllFriendsRequest.encode(types.GetAllFriendsRequest.create({ global_scene_id: 3 })).finish();
     const { body: replyBody } = await sendMsgAsync('gamepb.friendpb.FriendService', 'GetAll', body);
     const reply = types.GetAllFriendsReply.decode(replyBody);
@@ -142,11 +168,11 @@ async function getFriendsRaw(): Promise<any[]> {
 }
 
 async function getFriendsPlain(): Promise<any[]> {
-    const body = types.GetAllFriendsRequest.encode(types.GetAllFriendsRequest.create({ global_scene_id: 3 })).finish();
-    const { body: replyBody } = await sendMsgAsync('gamepb.friendpb.FriendService', 'GetAll', body);
-    const reply = types.GetAllFriendsReply.decode(replyBody);
-    const plainReply = types.GetAllFriendsReply.toObject(reply, { longs: Number, enums: Number, defaults: true, arrays: true, objects: true });
-    return filterValidFriends(plainReply?.game_friends || []);
+    const friends = await getFriendsRaw();
+    const plainFriends = friends.map((friend: any) => (friend?.$type && typeof friend.$type.toObject === 'function'
+        ? friend.$type.toObject(friend, { longs: Number, enums: Number, defaults: true, arrays: true, objects: true })
+        : friend));
+    return filterValidFriends(plainFriends);
 }
 
 function levelInfo(level: number) {

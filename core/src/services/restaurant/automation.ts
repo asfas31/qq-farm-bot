@@ -468,7 +468,7 @@ async function autoBuild(restaurant: any): Promise<number> {
     const balance = await getItemBalance(1034);
     const expansion = restaurant?.expansion || {};
     const nextExpansion = cfg.getRestaurantExpansion(toNum(expansion.count) + 1);
-    if (nextExpansion && conditionMet(nextExpansion.conds, level, decorLevel)) {
+    if (nextExpansion && !isFeatureBlocked('expand') && conditionMet(nextExpansion.conds, level, decorLevel)) {
         const cost = cfg.parseRestaurantCosts(nextExpansion.items).find((row: any) => row.id === 1034)?.count || 0;
         if (cost <= balance) {
             const size = Math.max(1, toNum(nextExpansion.size) || 1);
@@ -477,7 +477,15 @@ async function autoBuild(restaurant: any): Promise<number> {
                     await execute('expandLayout', cells);
                     log('餐厅', `自动扩建餐厅 ×${size}`, { module: 'restaurant', event: 'restaurant_build', result: 'ok' });
                     return 1;
-                } catch {}
+                } catch (error) {
+                    if (isBusyError(error)) throw error;
+                    const text = String((error as any)?.message || error || '');
+                    if (text.includes('1054429') || text.includes('扩建所需餐厅等级不足') || text.includes('等级不足') || isLockedError(error)) {
+                        blockFeature('expand', '餐厅等级不足，暂停自动扩建', 60);
+                        break;
+                    }
+                    if (isNotOpenError(error)) { blockFeature('expand', '餐厅扩建暂未开放，暂停自动扩建', 60); break; }
+                }
             }
         }
     }

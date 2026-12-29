@@ -1,0 +1,827 @@
+/* ==========================================================================
+   Restaurant workspace visual theme
+   Applies to all restaurant pages (overview / personal / recipes / staff /
+   build / friends / mall / gate / activity page). Built from existing
+   design tokens so light & dark themes stay consistent.
+   ========================================================================== */
+
+:root .rst-page.rst-page,
+:root .rst-mall-page.rst-mall-page,
+:root .rst-overview.rst-overview {
+  --rst-line: color-mix(in srgb, var(--ui-border) 86%, transparent);
+  --rst-accent-soft: color-mix(in srgb, var(--ui-primary) 9%, transparent);
+  --rst-accent-softer: color-mix(in srgb, var(--ui-primary) 5%, transparent);
+  --rst-warm-soft: color-mix(in srgb, #f59e0b 12%, transparent);
+  --rst-warm: color-mix(in srgb, #d97706 86%, var(--ui-ink) 14%);
+  --rst-blue-soft: color-mix(in srgb, #3b82f6 12%, transparent);
+  --rst-blue: color-mix(in srgb, #2563eb 82%, var(--ui-ink) 18%);
+  --rst-card-bg: linear-gradient(168deg, color-mix(in srgb, var(--ui-primary) 3%, var(--ui-surface-strong)), var(--ui-surface-strong) 120px);
+  --rst-soft-bg: color-mix(in srgb, var(--ui-surface-soft) 82%, var(--ui-surface-strong));
+  --rst-shadow: 0 1px 2px rgba(15, 23, 42, 0.03), 0 16px 36px -28px color-mix(in srgb, var(--ui-primary) 45%, transparent);
+  gap: 18px;
+}
+
+/* page tabs */
+:root .rst-page .page-tabs.page-tabs {
+  margin-top: 0;
+  padding: 5px;
+  gap: 4px;
+  border: 1px solid var(--rst-line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ui-surface-soft) 70%, var(--ui-surface-strong));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 8px 20px -18px color-mix(in srgb, var(--ui-primary) 50%, transparent);
+}
+:root .rst-page .page-tabs.page-tabs .page-tab {
+  border-radius: 999px;
+  min-height: 38px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  transition: background 160ms ease, color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+:root .rst-page .page-tabs.page-tabs .page-tab.is-active {
+  color: #fff;
+  background: linear-gradient(135deg, var(--theme-primary), color-mix(in srgb, var(--theme-primary) 68%, #2563eb));
+  box-shadow: 0 8px 18px -10px color-mix(in srgb, var(--theme-primary) 70%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+/* cards / panels */
+:root .rst-page .farm-card.farm-card,
+:root .rst-mall-page .farm-card.farm-card,
+:root .rst-overview .rst-mod.rst-mod,
+:root .rst-create.rst-create {
+  border: 1px solid var(--rst-line);
+  border-radius: 20px;
+  background: var(--rst-card-bg);
+  box-shadow: var(--rst-shadow);
+}
+:root .rst-page .rst-panel.rst-panel,
+:root .rst-mall-page .rst-panel.rst-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px;
+  border-radius: 18px;
+}
+:root .rst-page .rst-panel__head.rst-panel__head,
+:root .rst-mall-page .rst-panel__head.rst-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--rst-line);
+}
+:root .rst-page .rst-panel__head h3,
+:root .rst-mall-page .rst-panel__head h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ui-ink);
+}
+:root .rst-page .rst-panel__head h3::before,
+:root .rst-mall-page .rst-panel__head h3::before {
+  content: '';
+  width: 4px;
+  height: 15px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, var(--theme-primary), color-mix(in srgb, var(--theme-primary) 55%, #f59e0b));
+  flex: none;
+}
+
+/* pills & state badges */
+:root .rst-page .rst-pill.rst-pill,
+:root .rst-mall-page .rst-pill.rst-pill,
+:root .rst-overview .rst-pill.rst-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--ui-primary) 22%, var(--rst-line));
+  background: var(--rst-accent-soft);
+  color: color-mix(in srgb, var(--ui-primary) 82%, var(--ui-ink));
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+}
+:root .rst-page .rst-pill.is-ready.rst-pill.is-ready,
+:root .rst-mall-page .rst-pill.is-ready.rst-pill.is-ready {
+  border-color: color-mix(in srgb, var(--ui-primary) 45%, transparent);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--ui-primary) 16%, var(--ui-surface-strong)), color-mix(in srgb, var(--ui-primary) 9%, var(--ui-surface-strong)));
+  color: color-mix(in srgb, var(--ui-primary) 86%, var(--ui-ink));
+  box-shadow: 0 6px 14px -12px color-mix(in srgb, var(--ui-primary) 65%, transparent);
+}
+:root .rst-page .rst-state.rst-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--rst-line);
+  background: var(--ui-surface-soft);
+  color: var(--ui-muted);
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+}
+:root .rst-page .rst-state.rst-state::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.75;
+  flex: none;
+}
+:root .rst-page .rst-state.is-ready.rst-state.is-ready {
+  border-color: color-mix(in srgb, var(--ui-primary) 40%, transparent);
+  background: var(--rst-accent-soft);
+  color: color-mix(in srgb, var(--ui-primary) 86%, var(--ui-ink));
+}
+:root .rst-page .rst-state.is-working.rst-state.is-working {
+  border-color: color-mix(in srgb, #3b82f6 35%, transparent);
+  background: var(--rst-blue-soft);
+  color: var(--rst-blue);
+}
+:root .rst-page .rst-state.is-done.rst-state.is-done {
+  border-color: color-mix(in srgb, var(--ui-primary) 30%, transparent);
+  background: color-mix(in srgb, var(--ui-primary) 8%, transparent);
+  color: var(--ui-muted);
+}
+
+/* buttons */
+:root .rst-page .base-button.base-button,
+:root .rst-mall-page .base-button.base-button,
+:root .rst-overview .base-button.base-button,
+:root .rst-create.rst-create .base-button.base-button {
+  border-radius: 999px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  transition: transform 140ms ease, box-shadow 140ms ease, background-color 140ms ease, filter 140ms ease;
+}
+:root .rst-page .base-button.base-button:not(:disabled):hover,
+:root .rst-mall-page .base-button.base-button:not(:disabled):hover,
+:root .rst-overview .base-button.base-button:not(:disabled):hover,
+:root .rst-create.rst-create .base-button.base-button:not(:disabled):hover {
+  transform: translateY(-1px);
+}
+:root .rst-page .base-button[style*="background"]:not(:disabled),
+:root .rst-mall-page .base-button[style*="background"]:not(:disabled),
+:root .rst-overview .base-button[style*="background"]:not(:disabled),
+:root .rst-create.rst-create .base-button[style*="background"]:not(:disabled) {
+  background: linear-gradient(135deg, var(--theme-primary), color-mix(in srgb, var(--theme-primary) 68%, #2563eb)) !important;
+  box-shadow: 0 8px 18px -12px color-mix(in srgb, var(--theme-primary) 75%, transparent);
+}
+:root .rst-page .base-button.border:not(:disabled),
+:root .rst-mall-page .base-button.border:not(:disabled),
+:root .rst-overview .base-button.border:not(:disabled),
+:root .rst-create.rst-create .base-button.border:not(:disabled) {
+  background: color-mix(in srgb, var(--ui-surface-strong) 86%, transparent);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+:root .rst-page .base-button.border:not(:disabled):hover,
+:root .rst-mall-page .base-button.border:not(:disabled):hover,
+:root .rst-overview .base-button.border:not(:disabled):hover,
+:root .rst-create.rst-create .base-button.border:not(:disabled):hover {
+  border-color: color-mix(in srgb, var(--ui-primary) 45%, var(--rst-line));
+  background: var(--rst-accent-soft);
+}
+
+/* inputs / selects */
+:root .rst-page .rst-search.rst-search,
+:root .rst-page .rst-search-input.rst-search-input,
+:root .rst-page .rst-select.rst-select,
+:root .rst-page .rst-cuisine-select.rst-cuisine-select,
+:root .rst-page .rst-type-select.rst-type-select {
+  height: 38px;
+  border-radius: 12px;
+  border: 1px solid var(--rst-line);
+  background: var(--ui-surface-strong);
+  color: var(--ui-ink);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+:root .rst-page .rst-search.rst-search:focus,
+:root .rst-page .rst-search-input.rst-search-input:focus,
+:root .rst-page .rst-select.rst-select:focus,
+:root .rst-page .rst-cuisine-select.rst-cuisine-select:focus,
+:root .rst-page .rst-type-select.rst-type-select:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--ui-primary) 55%, transparent);
+  box-shadow: 0 0 0 3px var(--rst-accent-soft);
+}
+
+/* list cards */
+:root .rst-page .rst-sub-card.rst-sub-card,
+:root .rst-page .rst-job-row.rst-job-row,
+:root .rst-page .rst-row.rst-row,
+:root .rst-page .rst-cand-row.rst-cand-row,
+:root .rst-page .rst-dish-card.rst-dish-card,
+:root .rst-mall-page .rst-goods-card.rst-goods-card,
+:root .rst-page .rst-slot-card.rst-slot-card,
+:root .rst-page .rst-task-row.rst-task-row,
+:root .rst-page .rst-item-card.rst-item-card,
+:root .rst-page .rst-picker-row.rst-picker-row {
+  border: 1px solid var(--rst-line);
+  border-radius: 16px;
+  background: var(--rst-soft-bg);
+  transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease, background-color 150ms ease;
+}
+@media (hover: hover) {
+  :root .rst-page .rst-sub-card.rst-sub-card:hover,
+  :root .rst-page .rst-job-row.rst-job-row:hover,
+  :root .rst-page .rst-row.rst-row:hover,
+  :root .rst-page .rst-cand-row.rst-cand-row:hover,
+  :root .rst-page .rst-dish-card.rst-dish-card:hover,
+  :root .rst-mall-page .rst-goods-card.rst-goods-card:not(.is-soldout):hover,
+  :root .rst-page .rst-slot-card.rst-slot-card:hover,
+  :root .rst-page .rst-task-row.rst-task-row:hover,
+  :root .rst-page .rst-item-card.rst-item-card:hover,
+  :root .rst-page .rst-picker-row.rst-picker-row:not(.is-current):hover {
+    transform: translateY(-1px);
+    border-color: color-mix(in srgb, var(--ui-primary) 40%, var(--rst-line));
+    box-shadow: 0 12px 26px -22px color-mix(in srgb, var(--ui-primary) 65%, transparent);
+  }
+}
+:root .rst-page .rst-card-grid.rst-card-grid,
+:root .rst-page .rst-dish-grid.rst-dish-grid,
+:root .rst-page .rst-item-grid.rst-item-grid,
+:root .rst-mall-page .rst-mall-grid.rst-mall-grid {
+  gap: 14px;
+}
+:root .rst-page .rst-sub-card.is-active.rst-sub-card.is-active,
+:root .rst-page .rst-picker-row.is-current.rst-picker-row.is-current,
+:root .rst-page .rst-slot-card.is-picked.rst-slot-card.is-picked {
+  border-color: color-mix(in srgb, var(--ui-primary) 55%, transparent);
+  background: linear-gradient(160deg, var(--rst-accent-soft), var(--ui-surface-strong) 85%);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ui-primary) 25%, transparent), 0 12px 26px -22px color-mix(in srgb, var(--ui-primary) 65%, transparent);
+}
+
+/* progress bars */
+:root .rst-page .rst-bar.rst-bar,
+:root .rst-overview .rst-bar.rst-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--progress-track) 82%, var(--ui-border));
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+:root .rst-page .rst-bar__fill.rst-bar__fill,
+:root .rst-overview .rst-bar__fill.rst-bar__fill {
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--theme-primary), color-mix(in srgb, var(--theme-primary) 55%, #38bdf8));
+  box-shadow: 0 0 10px -2px color-mix(in srgb, var(--theme-primary) 55%, transparent);
+}
+
+/* toolbar & banner */
+:root .rst-page .rst-toolbar-card.rst-toolbar-card {
+  padding: 16px 18px;
+  border-radius: 20px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--ui-primary) 9%, var(--ui-surface-strong)), var(--ui-surface-strong) 62%);
+}
+:root .rst-page .rst-summary-info.rst-summary-info img {
+  width: 38px;
+  height: 38px;
+  padding: 7px;
+  border-radius: 12px;
+  border: 1px solid var(--rst-line);
+  background: var(--ui-surface-strong);
+  box-shadow: 0 6px 14px -12px color-mix(in srgb, var(--ui-primary) 60%, transparent);
+}
+:root .rst-page .rst-summary-info.rst-summary-info h3 {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+:root .rst-page .rst-banner.rst-banner {
+  padding: 18px;
+  border-radius: 20px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--ui-primary) 11%, var(--ui-surface-strong)), color-mix(in srgb, #f59e0b 5%, var(--ui-surface-strong)) 70%);
+}
+:root .rst-page .rst-banner.rst-banner .rst-pill.rst-pill {
+  background: color-mix(in srgb, var(--ui-surface-strong) 72%, transparent);
+}
+
+/* overview modules */
+:root .rst-overview .rst-mod.rst-mod {
+  gap: 16px;
+  padding: 20px;
+}
+:root .rst-overview .rst-mod__head.rst-mod__head {
+  padding-bottom: 14px;
+  border-bottom-color: var(--rst-line);
+}
+:root .rst-overview .rst-mod__title.rst-mod__title {
+  gap: 10px;
+}
+:root .rst-overview .rst-mod__title.rst-mod__title img {
+  width: 32px;
+  height: 32px;
+  padding: 6px;
+  border-radius: 11px;
+  border: 1px solid var(--rst-line);
+  background: linear-gradient(145deg, var(--rst-accent-soft), var(--ui-surface-strong));
+  box-shadow: 0 6px 14px -12px color-mix(in srgb, var(--ui-primary) 65%, transparent);
+}
+:root .rst-overview .rst-mod__title.rst-mod__title h3 {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--ui-ink);
+}
+:root .rst-overview .rst-mod__foot.rst-mod__foot {
+  padding-top: 12px;
+  border-top-color: var(--rst-line);
+  font-size: 12.5px;
+}
+
+/* overview kpi rows */
+:root .rst-overview .rst-kpi-list.rst-kpi-list {
+  gap: 10px;
+}
+:root .rst-overview .rst-kpi-row.rst-kpi-row {
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--rst-line);
+  border-radius: 16px;
+  background: var(--rst-soft-bg);
+  transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+}
+@media (hover: hover) {
+  :root .rst-overview .rst-kpi-row.rst-kpi-row:hover {
+    border-color: color-mix(in srgb, var(--ui-primary) 36%, var(--rst-line));
+    box-shadow: 0 12px 24px -22px color-mix(in srgb, var(--ui-primary) 60%, transparent);
+    transform: translateY(-1px);
+  }
+}
+:root .rst-overview .rst-kpi-row.rst-kpi-row.is-actionable {
+  border-color: color-mix(in srgb, var(--ui-primary) 32%, var(--rst-line));
+  background: linear-gradient(135deg, color-mix(in srgb, var(--ui-primary) 7%, var(--ui-surface-strong)), var(--ui-surface-strong) 72%);
+}
+:root .rst-overview .rst-kpi-row__main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+:root .rst-overview .rst-kpi-row__icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 12px;
+  border: 1px solid var(--rst-line);
+  background: var(--ui-surface-strong);
+  font-size: 18px;
+  color: color-mix(in srgb, var(--ui-primary) 85%, var(--ui-ink));
+}
+:root .rst-overview .rst-kpi-row__icon.is-warm {
+  border-color: color-mix(in srgb, #f59e0b 28%, var(--rst-line));
+  background: var(--rst-warm-soft);
+  color: var(--rst-warm);
+}
+:root .rst-overview .rst-kpi-row__icon.is-blue {
+  border-color: color-mix(in srgb, #3b82f6 26%, var(--rst-line));
+  background: var(--rst-blue-soft);
+  color: var(--rst-blue);
+}
+:root .rst-overview .rst-kpi-row__text {
+  min-width: 0;
+}
+:root .rst-overview .rst-kpi-row__text strong {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--ui-ink);
+}
+:root .rst-overview .rst-kpi-row__text .rst-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--ui-muted);
+}
+:root .rst-overview .rst-kpi-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, var(--theme-primary), color-mix(in srgb, var(--theme-primary) 70%, #2563eb));
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  box-shadow: 0 5px 12px -8px color-mix(in srgb, var(--theme-primary) 80%, transparent);
+}
+
+/* overview stat boxes */
+:root .rst-overview .rst-stat-grid.rst-stat-grid {
+  gap: 12px;
+}
+:root .rst-overview .rst-stat-box.rst-stat-box {
+  position: relative;
+  gap: 6px;
+  padding: 14px;
+  border: 1px solid var(--rst-line);
+  border-radius: 16px;
+  background: var(--rst-soft-bg);
+  overflow: hidden;
+}
+:root .rst-overview .rst-stat-box.rst-stat-box::after {
+  content: '';
+  position: absolute;
+  right: -22px;
+  bottom: -26px;
+  width: 74px;
+  height: 74px;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--rst-accent-soft), transparent 68%);
+  pointer-events: none;
+}
+:root .rst-overview .rst-stat-box.is-warm.rst-stat-box {
+  background: linear-gradient(155deg, color-mix(in srgb, #f59e0b 7%, var(--ui-surface-strong)), var(--ui-surface-strong) 78%);
+}
+:root .rst-overview .rst-stat-box__head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--ui-muted);
+}
+:root .rst-overview .rst-stat-box__head .is-ico {
+  font-size: 15px;
+  color: color-mix(in srgb, var(--ui-primary) 82%, var(--ui-ink));
+}
+:root .rst-overview .rst-stat-box.is-warm.rst-stat-box .is-ico {
+  color: var(--rst-warm);
+}
+:root .rst-overview .rst-stat-box .rst-kpi.rst-kpi {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+/* overview dish slots */
+:root .rst-overview .rst-slot-grid.rst-slot-grid {
+  gap: 12px;
+}
+:root .rst-overview .rst-slot-tile.rst-slot-tile {
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--rst-line);
+  border-radius: 16px;
+  background: var(--rst-soft-bg);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+:root .rst-overview .rst-slot-tile.rst-slot-tile.is-active {
+  border-color: color-mix(in srgb, var(--ui-primary) 28%, var(--rst-line));
+  background: linear-gradient(150deg, color-mix(in srgb, var(--ui-primary) 6%, var(--ui-surface-strong)), var(--ui-surface-strong) 75%);
+}
+:root .rst-overview .rst-slot-tile.rst-slot-tile.is-locked {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--ui-surface-soft) 60%, transparent);
+  opacity: 0.78;
+}
+:root .rst-overview .rst-slot-tile.rst-slot-tile.is-low {
+  border-color: color-mix(in srgb, #f59e0b 42%, var(--rst-line));
+}
+:root .rst-overview .rst-slot-tile__dish.rst-slot-tile__dish {
+  gap: 10px;
+}
+:root .rst-overview .rst-slot-tile__img.rst-slot-tile__img {
+  width: 36px;
+  height: 36px;
+  padding: 3px;
+  border-radius: 11px;
+  border: 1px solid var(--rst-line);
+  background: var(--ui-surface-strong);
+  object-fit: contain;
+}
+:root .rst-overview .rst-slot-tile .rst-sub {
+  font-size: 11.5px;
+}
+:root .rst-overview .rst-slot-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 54px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--rst-line);
+  background: var(--ui-surface-strong);
+  color: var(--ui-ink);
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+:root .rst-overview .rst-slot-pill.is-active {
+  border-color: color-mix(in srgb, var(--ui-primary) 32%, transparent);
+  background: var(--rst-accent-soft);
+  color: color-mix(in srgb, var(--ui-primary) 85%, var(--ui-ink));
+}
+:root .rst-overview .rst-slot-pill.is-low {
+  border-color: color-mix(in srgb, #f59e0b 40%, transparent);
+  background: var(--rst-warm-soft);
+  color: var(--rst-warm);
+}
+:root .rst-overview .rst-slot-pill.is-locked,
+:root .rst-overview .rst-slot-pill.is-empty {
+  color: var(--ui-muted);
+  background: var(--ui-surface-soft);
+  font-weight: 600;
+}
+:root .rst-overview .rst-offline-box.rst-offline-box {
+  border-radius: 16px;
+  border: 1px dashed color-mix(in srgb, var(--ui-primary) 35%, var(--rst-line));
+  background: var(--rst-accent-softer);
+}
+:root .rst-overview .rst-acc-row.rst-acc-row {
+  border-radius: 14px;
+  border: 1px solid var(--rst-line);
+  background: var(--rst-soft-bg);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+:root .rst-overview .rst-acc-row.rst-acc-row:hover {
+  border-color: color-mix(in srgb, var(--ui-primary) 38%, var(--rst-line));
+}
+:root .rst-overview .rst-acc-row.is-current.rst-acc-row.is-current {
+  border-color: color-mix(in srgb, var(--ui-primary) 50%, transparent);
+  background: linear-gradient(135deg, var(--rst-accent-soft), var(--ui-surface-strong));
+}
+
+/* create gate */
+:root .rst-create.rst-create {
+  padding: 22px;
+  border-radius: 22px;
+}
+:root .rst-create .rst-create__title.rst-create__title {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+:root .rst-create .rst-pick-btn.rst-pick-btn {
+  border-radius: 999px;
+  border: 1px solid var(--rst-line);
+  background: var(--ui-surface-soft);
+  transition: border-color 140ms ease, background-color 140ms ease, transform 140ms ease;
+}
+:root .rst-create .rst-pick-btn.rst-pick-btn:hover {
+  border-color: color-mix(in srgb, var(--ui-primary) 42%, var(--rst-line));
+  transform: translateY(-1px);
+}
+:root .rst-create .rst-pick-btn.is-active.rst-pick-btn.is-active {
+  border-color: color-mix(in srgb, var(--ui-primary) 55%, transparent);
+  background: var(--rst-accent-soft);
+  color: color-mix(in srgb, var(--ui-primary) 86%, var(--ui-ink));
+}
+:root .rst-create .rst-cuisine-card.rst-cuisine-card {
+  border-radius: 16px;
+  border: 1px solid var(--rst-line);
+  background: var(--rst-soft-bg);
+  overflow: hidden;
+  transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+}
+:root .rst-create .rst-cuisine-card.rst-cuisine-card:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--ui-primary) 38%, var(--rst-line));
+  box-shadow: 0 14px 28px -22px color-mix(in srgb, var(--ui-primary) 65%, transparent);
+}
+:root .rst-create .rst-cuisine-card.is-selected.rst-cuisine-card.is-selected {
+  border-color: color-mix(in srgb, var(--ui-primary) 60%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ui-primary) 22%, transparent);
+}
+
+/* restaurant plugin/automation page (Restaurant.vue) */
+:root .rst-page .rst-plugin-card.rst-plugin-card,
+:root .rst-page .rst-auto-card.rst-auto-card {
+  border: 1px solid var(--rst-line);
+  border-radius: 20px;
+  background: var(--rst-card-bg);
+  box-shadow: var(--rst-shadow);
+  overflow: hidden;
+}
+:root .rst-page .rst-auto-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 13px;
+  border: 1px solid var(--rst-line);
+  border-radius: 14px;
+  background: var(--rst-soft-bg);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+:root .rst-page .rst-auto-row:hover {
+  border-color: color-mix(in srgb, var(--ui-primary) 36%, var(--rst-line));
+  background: var(--rst-accent-softer);
+}
+:root .rst-page .rst-auto-row > span {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ui-ink);
+  line-height: 1.45;
+}
+
+/* segmented filter pills (recipes state filter) */
+:root .rst-page .segmented-pill.segmented-pill {
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--rst-line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ui-surface-soft) 74%, var(--ui-surface-strong));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+:root .rst-page .segmented-pill.segmented-pill button {
+  border-radius: 999px;
+  font-weight: 600;
+  color: var(--ui-muted);
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+:root .rst-page .segmented-pill.segmented-pill button:hover {
+  color: var(--ui-ink);
+}
+:root .rst-page .segmented-pill.segmented-pill button.is-active {
+  color: #fff;
+  background: linear-gradient(135deg, var(--theme-primary), color-mix(in srgb, var(--theme-primary) 68%, #2563eb));
+  box-shadow: 0 6px 14px -10px color-mix(in srgb, var(--theme-primary) 70%, transparent);
+}
+
+/* restaurant activity page hero + plugin cards */
+:root .rst-page .rst-page-head.rst-page-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 20px;
+  border: 1px solid var(--rst-line);
+  border-radius: 20px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--ui-primary) 10%, var(--ui-surface-strong)), color-mix(in srgb, #f59e0b 5%, var(--ui-surface-strong)) 70%);
+  box-shadow: var(--rst-shadow);
+}
+:root .rst-page .rst-page-head__icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: 14px;
+  border: 1px solid var(--rst-line);
+  background: color-mix(in srgb, var(--ui-surface-strong) 82%, transparent);
+  color: var(--theme-primary);
+  font-size: 22px;
+  box-shadow: 0 8px 18px -14px color-mix(in srgb, var(--theme-primary) 70%, transparent);
+}
+:root .rst-page .rst-page-head h1 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ui-ink);
+}
+:root .rst-page .rst-page-head p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ui-muted);
+}
+:root .rst-page .rst-auto-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+:root .rst-page .rst-auto-row .rst-switch {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--theme-primary);
+  flex: none;
+}
+:root .rst-page .rst-plugin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+:root .rst-page .rst-plugin-card.rst-plugin-card {
+  border: 1px solid var(--rst-line);
+  border-radius: 20px;
+  background: var(--rst-card-bg);
+  box-shadow: var(--rst-shadow);
+  overflow: hidden;
+}
+:root .rst-page .rst-plugin-head.rst-plugin-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--rst-line);
+  background: linear-gradient(120deg, var(--rst-accent-softer), transparent 70%);
+}
+:root .rst-page .rst-plugin-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ui-ink);
+}
+:root .rst-page .rst-plugin-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--rst-line);
+  background: var(--rst-accent-soft);
+  color: color-mix(in srgb, var(--ui-primary) 84%, var(--ui-ink));
+  font-size: 11px;
+  font-weight: 650;
+}
+:root .rst-page .rst-plugin-tag.is-muted {
+  background: transparent;
+  color: var(--ui-muted);
+  font-weight: 500;
+}
+:root .rst-page .rst-plugin-body.rst-plugin-body {
+  padding: 16px 18px;
+}
+:root .rst-page .rst-plugin-note {
+  margin: 0 0 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ui-muted);
+}
+:root .rst-page .rst-empty-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 18px 14px;
+  border: 1px dashed var(--rst-line);
+  border-radius: 16px;
+  background: var(--rst-soft-bg);
+  text-align: center;
+  font-size: 13px;
+  color: var(--ui-muted);
+}
+:root .rst-page .rst-warn-box {
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, #f59e0b 32%, var(--rst-line));
+  border-radius: 14px;
+  background: var(--rst-warm-soft);
+  color: var(--rst-warm);
+  font-size: 12.5px;
+}
+
+@media (max-width: 639px) {
+  :root .rst-page.rst-page,
+  :root .rst-mall-page.rst-mall-page,
+  :root .rst-overview.rst-overview {
+    gap: 14px;
+  }
+  :root .rst-overview .rst-mod.rst-mod {
+    padding: 16px;
+    gap: 13px;
+  }
+  :root .rst-overview .rst-stat-box.rst-stat-box {
+    padding: 12px;
+  }
+  :root .rst-overview .rst-stat-box .rst-kpi.rst-kpi {
+    font-size: 18px;
+  }
+  :root .rst-overview .rst-kpi-row.rst-kpi-row {
+    padding: 11px 12px;
+  }
+  :root .rst-overview .rst-kpi-row__icon {
+    width: 32px;
+    height: 32px;
+    font-size: 16px;
+    border-radius: 10px;
+  }
+  :root .rst-page .rst-panel.rst-panel,
+  :root .rst-mall-page .rst-panel.rst-panel {
+    padding: 15px;
+  }
+  :root .rst-page .page-tabs.page-tabs .page-tab {
+    min-height: 34px;
+    font-size: 12.5px;
+  }
+  :root .rst-page .rst-auto-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :root .rst-page .rst-page-head.rst-page-head {
+    padding: 15px 16px;
+    gap: 12px;
+  }
+}

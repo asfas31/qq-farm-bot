@@ -9,6 +9,7 @@ import '@unocss/reset/tailwind.css'
 import 'virtual:uno.css'
 import './style.css'
 import './styles/tokens.css'
+import './styles/restaurant-theme.css'
 
 const app = createApp(App)
 const pinia = createPinia()

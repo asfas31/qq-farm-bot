@@ -198,6 +198,22 @@ function slotPercent(slot: any) {
   return Math.min(100, Math.max(0, (Number(slot.remaining || 0) / cap) * 100))
 }
 
+function slotTileClass(slot: any) {
+  if (slot?.unlocked === false)
+    return 'is-locked'
+  if (!(Number(slot?.dish_id) > 0))
+    return 'is-empty'
+  return slotPercent(slot) <= 20 ? 'is-low' : 'is-active'
+}
+
+function slotPillClass(slot: any) {
+  if (slot?.unlocked === false)
+    return 'is-locked'
+  if (!(Number(slot?.dish_id) > 0))
+    return 'is-empty'
+  return slotPercent(slot) <= 20 ? 'is-low' : 'is-active'
+}
+
 async function handleProcessOrders() {
   const id = String(currentAccountId.value || '')
   if (!id || !actionableOrders.value.total)
@@ -393,15 +409,15 @@ onBeforeUnmount(() => {
               <span>上线后同步主配餐槽位与在桌订单</span>
             </div>
             <div v-else class="rst-slot-grid">
-              <article v-for="slot in allSlots" :key="`${slot.groupLabel}-${slot.slot_id}`" class="rst-slot-tile">
+              <article v-for="slot in allSlots" :key="`${slot.groupLabel}-${slot.slot_id}`" class="rst-slot-tile" :class="slotTileClass(slot)">
                 <div class="rst-slot-tile__top">
                   <div class="rst-slot-tile__dish">
                     <img
                       v-if="Number(slot.dish_id) > 0 && restaurantStore.dishIcon(Number(slot.dish_id))"
                       :src="restaurantStore.dishIcon(Number(slot.dish_id))"
                       alt=""
-                      width="28"
-                      height="28"
+                      width="36"
+                      height="36"
                       class="rst-slot-tile__img"
                     >
                     <div class="min-w-0">
@@ -409,7 +425,7 @@ onBeforeUnmount(() => {
                       <span class="rst-sub">{{ slot.groupLabel }} #{{ slot.slot_id }}</span>
                     </div>
                   </div>
-                  <span class="rst-num">{{ slot.unlocked === false ? '锁' : `${slot.remaining || 0}/${slot.capacity || 0}` }}</span>
+                  <span class="rst-slot-pill" :class="slotPillClass(slot)">{{ slot.unlocked === false ? '未解锁' : `${slot.remaining || 0} / ${slot.capacity || 0}` }}</span>
                 </div>
                 <div class="rst-bar">
                   <div class="rst-bar__fill" :style="{ width: `${slotPercent(slot)}%` }" />
@@ -436,10 +452,16 @@ onBeforeUnmount(() => {
             </header>
 
             <div class="rst-kpi-list">
-              <div class="rst-kpi-row">
-                <div>
-                  <strong>餐厅任务</strong>
-                  <span class="rst-sub">共 {{ overview?.tasksSummary?.total ?? 0 }} 项，待领 {{ overview?.tasksSummary?.claimable ?? 0 }} 项</span>
+              <div class="rst-kpi-row" :class="{ 'is-actionable': (overview?.tasksSummary?.claimable ?? 0) > 0 }">
+                <div class="rst-kpi-row__main">
+                  <span class="rst-kpi-row__icon"><span class="i-carbon-task" /></span>
+                  <div class="rst-kpi-row__text">
+                    <strong>
+                      餐厅任务
+                      <span v-if="(overview?.tasksSummary?.claimable ?? 0) > 0" class="rst-kpi-badge">待领 {{ overview.tasksSummary.claimable }}</span>
+                    </strong>
+                    <span class="rst-sub">共 {{ overview?.tasksSummary?.total ?? 0 }} 项，待领 {{ overview?.tasksSummary?.claimable ?? 0 }} 项</span>
+                  </div>
                 </div>
                 <BaseButton
                   variant="secondary"
@@ -450,10 +472,16 @@ onBeforeUnmount(() => {
                   领取任务
                 </BaseButton>
               </div>
-              <div class="rst-kpi-row">
-                <div>
-                  <strong>每日免费礼包</strong>
-                  <span class="rst-sub">今日可领 {{ overview?.freeDailyGiftsCount ?? 0 }} 份</span>
+              <div class="rst-kpi-row" :class="{ 'is-actionable': (overview?.freeDailyGiftsCount ?? 0) > 0 }">
+                <div class="rst-kpi-row__main">
+                  <span class="rst-kpi-row__icon is-warm"><span class="i-carbon-gift" /></span>
+                  <div class="rst-kpi-row__text">
+                    <strong>
+                      每日免费礼包
+                      <span v-if="(overview?.freeDailyGiftsCount ?? 0) > 0" class="rst-kpi-badge">可领 {{ overview.freeDailyGiftsCount }}</span>
+                    </strong>
+                    <span class="rst-sub">今日可领 {{ overview?.freeDailyGiftsCount ?? 0 }} 份</span>
+                  </div>
                 </div>
                 <BaseButton
                   variant="secondary"
@@ -464,10 +492,16 @@ onBeforeUnmount(() => {
                   领取礼包
                 </BaseButton>
               </div>
-              <div class="rst-kpi-row">
-                <div>
-                  <strong>餐厅活动奖励</strong>
-                  <span class="rst-sub">进行中 {{ overview?.events ?? 0 }} 项，待领 {{ overview?.claimableEventsCount ?? 0 }} 档</span>
+              <div class="rst-kpi-row" :class="{ 'is-actionable': (overview?.claimableEventsCount ?? 0) > 0 }">
+                <div class="rst-kpi-row__main">
+                  <span class="rst-kpi-row__icon is-blue"><span class="i-carbon-events" /></span>
+                  <div class="rst-kpi-row__text">
+                    <strong>
+                      餐厅活动奖励
+                      <span v-if="(overview?.claimableEventsCount ?? 0) > 0" class="rst-kpi-badge">待领 {{ overview.claimableEventsCount }}</span>
+                    </strong>
+                    <span class="rst-sub">进行中 {{ overview?.events ?? 0 }} 项，待领 {{ overview?.claimableEventsCount ?? 0 }} 档</span>
+                  </div>
                 </div>
                 <BaseButton
                   variant="secondary"
@@ -479,9 +513,12 @@ onBeforeUnmount(() => {
                 </BaseButton>
               </div>
               <div class="rst-kpi-row">
-                <div>
-                  <strong>餐厅仓库道具</strong>
-                  <span class="rst-sub">外卖与可用道具共 {{ overview?.usableItemsCount ?? 0 }} 件</span>
+                <div class="rst-kpi-row__main">
+                  <span class="rst-kpi-row__icon"><span class="i-carbon-box" /></span>
+                  <div class="rst-kpi-row__text">
+                    <strong>餐厅仓库道具</strong>
+                    <span class="rst-sub">外卖与可用道具共 {{ overview?.usableItemsCount ?? 0 }} 件</span>
+                  </div>
                 </div>
                 <BaseButton to="/restaurant/personal?tab=items" variant="secondary" size="sm">
                   前往使用
@@ -514,19 +551,19 @@ onBeforeUnmount(() => {
 
             <div class="rst-stat-grid">
               <div class="rst-stat-box">
-                <span class="rst-sub">店铺在职</span>
+                <span class="rst-stat-box__head"><span class="i-carbon-user-multiple is-ico" />店铺在职</span>
                 <strong class="rst-kpi">{{ staffs.length }} / {{ maxStaffs || '—' }}</strong>
               </div>
               <div class="rst-stat-box">
-                <span class="rst-sub">我的兼职</span>
+                <span class="rst-stat-box__head"><span class="i-carbon-portfolio is-ico" />我的兼职</span>
                 <strong class="rst-kpi">{{ myActiveJobs.length }}</strong>
               </div>
-              <div class="rst-stat-box">
-                <span class="rst-sub">偷师派遣</span>
+              <div class="rst-stat-box" :class="{ 'is-warm': readyStudyCount > 0 }">
+                <span class="rst-stat-box__head"><span class="i-carbon-events is-ico" />偷师派遣</span>
                 <strong class="rst-kpi">{{ activeStudyCount }} 进行 / {{ readyStudyCount }} 可收</strong>
               </div>
               <div class="rst-stat-box">
-                <span class="rst-sub">好友餐厅</span>
+                <span class="rst-stat-box__head"><span class="i-carbon-user-follow is-ico" />好友餐厅</span>
                 <strong class="rst-kpi">{{ overview?.friendsCount ?? 0 }} 家</strong>
               </div>
             </div>
@@ -551,19 +588,19 @@ onBeforeUnmount(() => {
 
             <div class="rst-stat-grid">
               <div class="rst-stat-box">
-                <span class="rst-sub">已掌握菜谱</span>
+                <span class="rst-stat-box__head"><span class="i-carbon-restaurant is-ico" />已掌握菜谱</span>
                 <strong class="rst-kpi">{{ masteredCount }} / {{ dishes.length }}</strong>
               </div>
-              <div class="rst-stat-box">
-                <span class="rst-sub">当前可研发</span>
+              <div class="rst-stat-box" :class="{ 'is-warm': researchableCount > 0 }">
+                <span class="rst-stat-box__head"><span class="i-carbon-events is-ico" />当前可研发</span>
                 <strong class="rst-kpi">{{ researchableCount }} 道</strong>
               </div>
               <div class="rst-stat-box">
-                <span class="rst-sub">装修等级 / 评分</span>
+                <span class="rst-stat-box__head"><span class="i-carbon-paint-brush is-ico" />装修等级 / 评分</span>
                 <strong class="rst-kpi">Lv.{{ decorLevel }} · {{ formatCount(decorScore) }}</strong>
               </div>
               <div class="rst-stat-box">
-                <span class="rst-sub">店铺规模</span>
+                <span class="rst-stat-box__head"><span class="i-carbon-grid is-ico" />店铺规模</span>
                 <strong class="rst-kpi">{{ expansionSize }}</strong>
               </div>
             </div>

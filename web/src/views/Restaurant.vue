@@ -58,27 +58,28 @@ onMounted(() => { void fetchAutomation() })
 </script>
 
 <template>
-  <section class="space-y-4">
-    <header class="flex flex-wrap items-end justify-between gap-2">
-      <div>
-        <h1 class="flex items-center gap-2 text-xl font-bold text-gray-900">
-          <span class="i-carbon-restaurant h-5 w-5 text-sky-600" />
-          餐厅活动
-        </h1>
-        <p class="mt-1 text-sm text-gray-500">
-          餐厅经营自动化开关 + 餐厅活动插件（餐厅相聚、开业大吉、爆单计划）。经营页面见左侧「餐厅」分组。
-        </p>
+  <section class="rst-page">
+    <header class="rst-page-head">
+      <span class="rst-page-head__icon"><span class="i-carbon-restaurant" /></span>
+      <div class="min-w-0">
+        <h1>餐厅活动</h1>
+        <p>餐厅经营自动化开关 + 餐厅活动插件（餐厅相聚、开业大吉、爆单计划）。经营页面见左侧「餐厅」分组。</p>
       </div>
     </header>
 
-    <div class="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
-      <h2 class="text-base font-semibold text-gray-900">餐厅经营自动化</h2>
-      <p class="mt-1 text-xs text-gray-500">按账号保存；开关立即生效，首轮约 45 秒后运行（之后按检查间隔）。涉及消耗资源/雇佣的开关默认关闭，请按需开启。</p>
-      <div v-if="!accountId" class="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-700">请先选择一个账号。</div>
-      <div v-else class="mt-3 grid gap-2 sm:grid-cols-2">
-        <label v-for="sw in SWITCHES" :key="sw.key" class="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-gray-100 bg-gray-50/70 px-3 py-2">
-          <span class="text-sm text-gray-700">{{ sw.label }}</span>
-          <input type="checkbox" class="h-4 w-4 shrink-0 accent-sky-600" :checked="valueOf(sw.key)" :disabled="loading || savingKey === sw.key" @change="toggle(sw.key, ($event.target as HTMLInputElement).checked)">
+    <div class="farm-card rst-panel rst-auto-card">
+      <header class="rst-panel__head">
+        <h3>餐厅经营自动化</h3>
+        <span class="rst-pill">{{ SWITCHES.length }} 项 · 默认全开</span>
+      </header>
+      <p class="rst-plugin-note" style="margin-bottom: 0">
+        按账号保存，开关修改后立即生效；首轮约 45 秒后运行，之后按检查间隔执行。全自动默认全部开启，不想执行的项目可以单独关闭。
+      </p>
+      <div v-if="!accountId" class="rst-warn-box">请先选择一个账号。</div>
+      <div v-else class="rst-auto-grid">
+        <label v-for="sw in SWITCHES" :key="sw.key" class="rst-auto-row">
+          <span class="text-sm">{{ sw.label }}</span>
+          <input type="checkbox" class="rst-switch" :checked="valueOf(sw.key)" :disabled="loading || savingKey === sw.key" @change="toggle(sw.key, ($event.target as HTMLInputElement).checked)">
         </label>
       </div>
     </div>

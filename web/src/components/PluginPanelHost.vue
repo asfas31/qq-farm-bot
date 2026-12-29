@@ -147,55 +147,58 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="space-y-4">
-    <div v-if="!accountId" class="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-700">
+  <section class="rst-plugin-list">
+    <div v-if="!accountId" class="rst-warn-box">
       请先选择一个账号，再查看餐厅活动。
     </div>
 
-    <div v-if="loading" class="rounded-lg border border-gray-200 bg-white p-6 text-center text-sm text-gray-500 shadow-sm">
-      正在加载活动插件…
-    </div>
+    <div v-if="loading" class="rst-empty-box">正在加载活动插件…</div>
 
-    <div v-else-if="!plugins.length" class="rounded-lg border border-gray-200 bg-white p-6 text-center text-sm text-gray-500 shadow-sm">
+    <div v-else-if="!plugins.length" class="rst-empty-box">
       暂未安装餐厅活动插件（把插件目录放到 core/plugins/ 下即可自动加载）。
     </div>
 
     <article
       v-for="plugin in plugins"
       :key="plugin.slug"
-      class="overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm"
+      class="rst-plugin-card"
     >
-      <header class="flex flex-wrap items-center gap-2 border-b border-gray-100 bg-gradient-to-r from-sky-50 to-white px-4 py-3">
-        <h2 class="text-base font-semibold text-gray-900">{{ plugin.name }}</h2>
-        <span class="rounded bg-sky-100 px-1.5 py-0.5 text-xs font-medium text-sky-700">v{{ plugin.version }}</span>
-        <span v-if="plugin.windowText" class="text-xs text-gray-500">{{ plugin.windowText }}</span>
-        <span class="ml-auto text-xs text-gray-400">{{ plugin.slug }}</span>
+      <header class="rst-plugin-head">
+        <span class="rst-page-head__icon" style="width: 34px; height: 34px; font-size: 17px; border-radius: 11px">
+          <span class="i-carbon-restaurant" />
+        </span>
+        <h2>{{ plugin.name }}</h2>
+        <span class="rst-plugin-tag">v{{ plugin.version }}</span>
+        <span v-if="plugin.windowText" class="rst-plugin-tag is-muted">{{ plugin.windowText }}</span>
+        <span class="rst-plugin-tag is-muted" style="margin-left: auto">{{ plugin.slug }}</span>
       </header>
 
-      <div v-if="plugin.automation?.length" class="space-y-2 px-4 pt-3">
-        <div class="text-xs font-medium text-gray-500">自动化开关（按账号保存，活动过期自动停跑）</div>
-        <label
-          v-for="sw in plugin.automation"
-          :key="sw.key"
-          class="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-gray-100 bg-gray-50/70 px-3 py-2"
-        >
-          <span class="text-sm text-gray-700">{{ sw.label }}</span>
-          <input
-            type="checkbox"
-            class="h-4 w-4 shrink-0 accent-sky-600"
-            :checked="automationValue(sw)"
-            :disabled="savingKey === sw.key || !accountId"
-            @change="toggleAutomation(sw, ($event.target as HTMLInputElement).checked)"
+      <div v-if="plugin.automation?.length" class="rst-plugin-body" style="padding-bottom: 0">
+        <p class="rst-plugin-note">插件自动化开关（按账号保存，活动过期自动停跑）</p>
+        <div class="rst-auto-grid">
+          <label
+            v-for="sw in plugin.automation"
+            :key="sw.key"
+            class="rst-auto-row"
           >
-        </label>
+            <span class="text-sm">{{ sw.label }}</span>
+            <input
+              type="checkbox"
+              class="rst-switch"
+              :checked="automationValue(sw)"
+              :disabled="savingKey === sw.key || !accountId"
+              @change="toggleAutomation(sw, ($event.target as HTMLInputElement).checked)"
+            >
+          </label>
+        </div>
       </div>
 
-      <div class="p-4">
-        <div class="text-xs text-gray-400">活动数据来自当前账号（登录面板的账号）；账号未运行或未创建餐厅时由插件给出提示。</div>
-        <p v-if="mountErrors[plugin.slug]" class="mt-2 rounded bg-red-50 px-2 py-1 text-xs text-red-600">
+      <div class="rst-plugin-body">
+        <p class="rst-plugin-note">活动数据来自当前账号（登录面板的账号）；账号未运行或未创建餐厅时由插件给出提示。</p>
+        <p v-if="mountErrors[plugin.slug]" class="rst-warn-box" style="margin-bottom: 10px">
           插件前端加载失败：{{ mountErrors[plugin.slug] }}
         </p>
-        <div :data-plugin-mount="plugin.slug" class="mt-3 min-h-10" />
+        <div :data-plugin-mount="plugin.slug" class="rst-plugin-mount min-h-10" />
       </div>
     </article>
   </section>

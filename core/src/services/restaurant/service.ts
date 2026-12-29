@@ -694,8 +694,35 @@ async function getPage(page: string): Promise<any> {
     });
 }
 
+/**
+ * 读取餐厅场景（global_scene_id=3）里的道具/货币余额，读不到时回退农场背包。
+ * 美食金币(1034)、厨师券(1036)等属于餐厅场景背包，只看农场背包会误判为 0。
+ */
+async function getRestaurantItemBalance(itemId: number): Promise<number> {
+    const targetId = toNum(itemId);
+    if (!targetId) return 0;
+    try {
+        const reply: any = await rpc('bag', { global_scene_id: 3 });
+        const all = [
+            ...(Array.isArray(reply?.virtual_items) ? reply.virtual_items : []),
+            ...(Array.isArray(reply?.physical_items) ? reply.physical_items : []),
+        ];
+        const matched = all.filter((item: any) => toNum(item?.id ?? item?.item_id) === targetId);
+        if (matched.length) return matched.reduce((sum: number, item: any) => sum + toNum(item?.count), 0);
+    } catch {}
+    try {
+        const bag = await warehouse.getBag();
+        return warehouse.getBagItems(bag)
+            .filter((item: any) => toNum(item.id) === targetId)
+            .reduce((sum: number, item: any) => sum + toNum(item.count), 0);
+    } catch {
+        return 0;
+    }
+}
+
 module.exports = {
     isRestaurantCreated,
+    getRestaurantItemBalance,
     getRestaurantRaw, getRecipeRaw, getEmployRaw, getStudyRaw, getStaffCandidatesRaw,
     getBuilderRaw, getActivityTaskEvents, getFriendsRaw, getFriendsPlain,
     getOverviewData, getRecipesData, getStaffData, getBuildData, getStudyData, getEventsData, getUsableItems, getPage, getGrowthFundEvents, getInviteGiftEvents,

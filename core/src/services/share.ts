@@ -39,6 +39,20 @@ async function getInviteInfo(): Promise<any> {
     return types.GetInviteInfoReply.decode(replyBody);
 }
 
+async function reportShareById(shareId: number, docId: number = 0): Promise<any> {
+    const body: Uint8Array = types.ReportShareRequest.encode(types.ReportShareRequest.create({
+        field_1: shareId,
+        field_4: docId,
+    })).finish();
+    const { body: replyBody } = await sendMsgAsync('gamepb.sharepb.ShareService', 'ReportShare', body);
+    return types.ReportShareReply.decode(replyBody);
+}
+
+async function claimShareRewardById(_shareId: number = 1): Promise<any> {
+    // 当前 sharepb 定义的 ClaimShareRewardRequest 只有 field_1 = true（与游戏抓包一致，服务端按已上报的分享 ID 发奖）
+    return claimShareReward();
+}
+
 async function reportShare(): Promise<void> {
     const body: Uint8Array = types.ReportShareRequest.encode(types.ReportShareRequest.create({
         field_1: 1,
@@ -124,6 +138,8 @@ async function checkDailyShareStatus(force: boolean = false): Promise<boolean> {
 module.exports = {
     checkDailyShareStatus,
     reportActivityShare,
+    reportShareById,
+    claimShareRewardById,
     getInviteInfo,
     getShareDailyState: () => ({
         key: DAILY_KEY,

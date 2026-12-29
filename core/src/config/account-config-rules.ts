@@ -145,11 +145,21 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         restaurant_event_claim: true,
         restaurant_auto_tasks: true,
         restaurant_auto_daily_gift: true,
+        /** 自动分享礼包：上报分享 204/3001 → 领取分享奖励 → 领取分享专属免费商品 */
+        restaurant_auto_share: true,
         restaurant_auto_build: true,
         restaurant_auto_skin: true,
         restaurant_check_seconds: 300,
         restaurant_check_minutes: 5,
         restaurant_restock_threshold_percent: 20,
+        /** 餐厅安静时段（默认关闭；开启后安静期内跳过餐厅动作，可选择只继续自家不耗资源项目） */
+        restaurant_quiet_enabled: false,
+        restaurant_quiet_start: '01:00',
+        restaurant_quiet_end: '07:30',
+        restaurant_quiet_continue_own: true,
+        /** 动作间隔（秒）：自家动作 0–60，偷师/好友互动 0–300，用于减轻连续 RPC 压力 */
+        restaurant_action_delay_seconds: 0,
+        restaurant_study_delay_seconds: 0,
     },
     plantingStrategy: 'max_exp',
     prioritize2x2Crops: false,
@@ -543,6 +553,15 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = DEFAUL
             } else if (k === 'restaurant_restock_threshold_percent') {
                 const parsed = Math.floor(Number(v));
                 cfg.automation.restaurant_restock_threshold_percent = Number.isFinite(parsed) ? Math.max(1, Math.min(100, parsed || 20)) : 20;
+            } else if (k === 'restaurant_action_delay_seconds') {
+                const parsed = Math.floor(Number(v));
+                cfg.automation.restaurant_action_delay_seconds = Number.isFinite(parsed) ? Math.max(0, Math.min(60, parsed || 0)) : 0;
+            } else if (k === 'restaurant_study_delay_seconds') {
+                const parsed = Math.floor(Number(v));
+                cfg.automation.restaurant_study_delay_seconds = Number.isFinite(parsed) ? Math.max(0, Math.min(300, parsed || 0)) : 0;
+            } else if (k === 'restaurant_quiet_start' || k === 'restaurant_quiet_end') {
+                const text = String(v ?? '').trim();
+                (cfg.automation as any)[k] = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(text) ? text : (k === 'restaurant_quiet_start' ? '01:00' : '07:30');
             } else if (k.startsWith('restaurant_')) {
                 (cfg.automation as any)[k] = !!v;
             } else {

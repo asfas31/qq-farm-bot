@@ -155,11 +155,18 @@ export interface AutomationConfig extends RanchAutomationConfig {
   restaurant_event_claim?: boolean;
   restaurant_auto_tasks?: boolean;
   restaurant_auto_daily_gift?: boolean;
+  restaurant_auto_share?: boolean;
   restaurant_auto_build?: boolean;
   restaurant_auto_skin?: boolean;
   restaurant_check_seconds?: number;
   restaurant_check_minutes?: number;
   restaurant_restock_threshold_percent?: number;
+  restaurant_quiet_enabled?: boolean;
+  restaurant_quiet_start?: string;
+  restaurant_quiet_end?: string;
+  restaurant_quiet_continue_own?: boolean;
+  restaurant_action_delay_seconds?: number;
+  restaurant_study_delay_seconds?: number;
 }
 
 export interface IntervalConfig {

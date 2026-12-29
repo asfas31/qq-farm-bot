@@ -143,11 +143,18 @@ const defaultAutomation = {
   restaurant_event_claim: true,
   restaurant_auto_tasks: true,
   restaurant_auto_daily_gift: true,
+  restaurant_auto_share: true,
   restaurant_auto_build: true,
   restaurant_auto_skin: true,
   restaurant_check_seconds: 300,
   restaurant_check_minutes: 5,
   restaurant_restock_threshold_percent: 20,
+  restaurant_quiet_enabled: false,
+  restaurant_quiet_start: '01:00',
+  restaurant_quiet_end: '07:30',
+  restaurant_quiet_continue_own: true,
+  restaurant_action_delay_seconds: 0,
+  restaurant_study_delay_seconds: 0,
   ...RANCH_AUTOMATION_DEFAULTS,
 }
 

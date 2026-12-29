@@ -138,6 +138,7 @@ const RESTAURANT_SWITCHES = [
   { key: 'restaurant_auto_staff_claim', label: '自动领取员工工资', desc: '员工工资可领时自动领取。' },
   { key: 'restaurant_auto_hire', label: '自动雇佣员工', desc: '有空缺且符合条件时自动雇佣。' },
   { key: 'restaurant_auto_use_takeout', label: '自动使用外卖道具', desc: '背包有外卖道具时自动使用换取菜品收益。' },
+  { key: 'restaurant_auto_clean_social', label: '自动清理餐厅社交物品', desc: '好友在餐厅放置的互动道具到期前自动清理。' },
   { key: 'restaurant_event_claim', label: '自动领取活动奖励', desc: '自动领取开业大吉任务/里程碑、餐厅相聚邀请礼等活动奖励。' },
   { key: 'restaurant_auto_tasks', label: '自动领取餐厅任务', desc: '餐厅任务可领时自动领取。' },
   { key: 'restaurant_auto_daily_gift', label: '自动领取每日礼包', desc: '餐厅每日免费礼包自动领取。' },

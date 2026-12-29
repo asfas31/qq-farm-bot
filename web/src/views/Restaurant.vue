@@ -19,6 +19,7 @@ const SWITCHES = [
   { key: 'restaurant_auto_staff_claim', label: '自动领取员工工资' },
   { key: 'restaurant_auto_hire', label: '自动雇佣员工' },
   { key: 'restaurant_auto_use_takeout', label: '自动使用外卖道具' },
+  { key: 'restaurant_auto_clean_social', label: '自动清理餐厅社交物品' },
   { key: 'restaurant_event_claim', label: '自动领取餐厅活动奖励（开业大吉 / 餐厅相聚等）' },
   { key: 'restaurant_auto_tasks', label: '自动领取餐厅任务奖励' },
   { key: 'restaurant_auto_daily_gift', label: '自动领取餐厅每日礼包' },

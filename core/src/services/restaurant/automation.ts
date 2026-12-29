@@ -16,6 +16,10 @@ let busyUntil = 0;
 let lastBusyLogAt = 0;
 const blockedResearch = new Map<number, number>();
 const studyBlocked = new Map<number, number>();
+// 菜品试配进度：每道菜记住当前候选组合与每个位置已试过的食材，避免每次巡查从同一组合重试
+const researchTrials = new Map<number, { guess: number[], tried: Array<Set<number>> }>();
+// 功能未解锁（员工/装修等）时暂停对应动作一段时间，避免每轮巡查都撞锁并刷警告日志
+const featureBlockedUntil = new Map<string, number>();
 
 const SWITCH_KEYS = [
     'restaurant_auto_orders',
@@ -25,6 +29,7 @@ const SWITCH_KEYS = [
     'restaurant_auto_staff_claim',
     'restaurant_auto_hire',
     'restaurant_auto_use_takeout',
+    'restaurant_auto_clean_social',
     'restaurant_event_claim',
     'restaurant_auto_tasks',
     'restaurant_auto_daily_gift',
@@ -35,6 +40,32 @@ const SWITCH_KEYS = [
 function isBusyError(error: any): boolean {
     const text = String(error?.code || error?.message || error || '');
     return text.includes('1020002') || text.includes('网络繁忙');
+}
+
+/** 玩法尚未解锁（员工功能未解锁 / 装修功能未解锁）——不是异常，跳过并冷却即可。 */
+function isLockedError(error: any): boolean {
+    const text = String(error?.code || error?.message || error || '');
+    return text.includes('1054347') || text.includes('员工功能未解锁')
+        || text.includes('1054428') || text.includes('装修功能未解锁');
+}
+
+/** 玩法/功能尚未开启（如低等级餐厅 RestockDish 报 1000026 功能未开启）。 */
+function isNotOpenError(error: any): boolean {
+    const text = String(error?.code || error?.message || error || '');
+    return text.includes('1000026') || text.includes('功能未开启');
+}
+
+function isFeatureBlocked(key: string): boolean {
+    return (featureBlockedUntil.get(key) || 0) > Date.now();
+}
+
+function blockFeature(key: string, message: string): void {
+    const until = Date.now() + 30 * 60_000;
+    const prev = featureBlockedUntil.get(key) || 0;
+    featureBlockedUntil.set(key, until);
+    if (prev <= Date.now()) {
+        log('餐厅', `${message}（30 分钟后重试）`, { module: 'restaurant', event: 'restaurant_locked', result: 'warn' });
+    }
 }
 
 function noteBusy(label: string): void {
@@ -121,6 +152,7 @@ async function autoOrders(restaurant: any): Promise<number> {
 }
 
 async function autoRestock(restaurant: any, thresholdPercent: number): Promise<number> {
+    if (isFeatureBlocked('restock')) return 0;
     const slots = [...(restaurant?.dish_slots?.main_slot || []), ...(restaurant?.dish_slots?.side_slot || [])];
     let count = 0;
     for (const slot of slots) {
@@ -133,12 +165,31 @@ async function autoRestock(restaurant: any, thresholdPercent: number): Promise<n
             await execute('restockDish', { slotId: toNum(slot.slot_id), dishId: toNum(slot.dish_id), count: need });
             count++;
         } catch (error) {
+            if (isNotOpenError(error)) { blockFeature('restock', '菜品补货功能暂未开启，暂停自动补货'); return count; }
+            if (isBusyError(error)) { noteBusy('补货'); return count; }
             noteError('补货', error);
         }
     }
     return count;
 }
 
+function parseResearchCandidates(dish: any): number[] {
+    return String(dish?.candidate_ingredients || '')
+        .split(/[;，,|]/)
+        .map(part => Number(String(part).trim()))
+        .filter(id => Number.isInteger(id) && id > 0);
+}
+
+function revealedResearchIds(row: any): number[] {
+    const ids = row?.trial_progress?.ingredient_ids;
+    return (Array.isArray(ids) ? ids : []).map((id: any) => toNum(id)).filter((id: number) => id > 0);
+}
+
+/**
+ * 自动研发：服务端要求先「试配」成功才能 ResearchRecipe（直接研发会报 1054208 请先试配成功）。
+ * 流程：trial_progress 已揭示的食材 → 否则用候选食材试配，根据回包每个位置的 match 调整组合；
+ * 失败次数达到条件（can_reveal）时自动调用 revealRecipe 拿到正确食材再试配，匹配成功后立即研发。
+ */
 async function autoResearch(): Promise<string> {
     const overview = await service.getRecipeRaw();
     const recipes = service.recipeList(overview);
@@ -148,23 +199,110 @@ async function autoResearch(): Promise<string> {
         const bag = await warehouse.getBag();
         for (const item of warehouse.getBagItems(bag)) if (toNum(item.id) === 1034) balance += toNum(item.count);
     } catch {}
+    const restaurant = await execute('getRestaurant').then((reply: any) => reply?.restaurant || null).catch(() => null);
+    const level = toNum(restaurant?.profile?.level);
+    const decorLevel = toNum(restaurant?.score?.decor_level);
     for (const row of recipes) {
         if (toNum(row.recipe_state) !== 1) continue;
         const dishId = toNum(row.dish_id);
         if ((blockedResearch.get(dishId) || 0) > now) continue;
         const dish = cfg.getRestaurantDish(dishId);
         if (!dish) continue;
+        if (!conditionMet(dish.cond, level, decorLevel)) continue;
         const costs = cfg.parseRestaurantCosts(dish.research_cost);
         const cost = costs.find((entry: any) => entry.id === 1034)?.count || 0;
         if (cost > balance) continue;
+        const candidates = parseResearchCandidates(dish);
+        if (!candidates.length) continue;
+        const k = Math.min(Math.max(1, toNum(dish.ingredient_count) || 2), candidates.length);
+        const trialProgress = row.trial_progress || {};
+        let canReveal = !!trialProgress.can_reveal;
+        let state = researchTrials.get(dishId);
+        if (!state || state.guess.length !== k) {
+            const revealed = revealedResearchIds(row);
+            state = {
+                guess: revealed.length >= k ? revealed.slice(0, k) : candidates.slice(0, k),
+                tried: Array.from({ length: k }, () => new Set<number>()),
+            };
+            researchTrials.set(dishId, state);
+        }
+        let { guess } = state;
+        let matched = false;
+        let fatal = false;
+        for (let attempt = 0; attempt < 5 && !matched && !fatal; attempt++) {
+            let reply: any;
+            try {
+                reply = await execute('trialRecipe', { dishId, ingredientIds: guess });
+            } catch (error) {
+                if (isBusyError(error)) { noteBusy('试配'); return ''; }
+                if (isLockedError(error)) { blockedResearch.set(dishId, now + 30 * 60_000); return ''; }
+                blockedResearch.set(dishId, now + 10 * 60_000);
+                noteError('试配', error);
+                fatal = true;
+                break;
+            }
+            if (reply?.matched) { matched = true; break; }
+            if (reply?.trial_progress?.can_reveal) canReveal = true;
+            if (canReveal) {
+                let revealed: number[] = [];
+                try {
+                    const rev = await execute('revealRecipe', { dishId });
+                    revealed = (Array.isArray(rev?.ingredient_ids) ? rev.ingredient_ids : []).map((id: any) => toNum(id)).filter((id: number) => id > 0);
+                } catch (error) {
+                    if (isBusyError(error)) { noteBusy('揭示配方'); return ''; }
+                    // 配方已揭示（1054221）等：从最新进度里读已揭示的食材
+                    try {
+                        const fresh = await service.getRecipeRaw();
+                        const freshRow = service.recipeList(fresh).find((item: any) => toNum(item.dish_id) === dishId);
+                        revealed = revealedResearchIds(freshRow);
+                    } catch {}
+                }
+                if (revealed.length >= k) {
+                    guess = revealed.slice(0, k);
+                    state.guess = guess;
+                    state.tried = Array.from({ length: k }, () => new Set<number>());
+                    canReveal = false;
+                    continue;
+                }
+                blockedResearch.set(dishId, now + 15 * 60_000);
+                fatal = true;
+                break;
+            }
+            // 根据每个位置是否匹配，只替换不匹配位置的食材（已试过的组合不重复）
+            const slots = Array.isArray(reply?.slots) ? reply.slots : [];
+            const used = new Set<number>();
+            const nextGuess: number[] = new Array(k).fill(0);
+            for (let i = 0; i < k; i++) {
+                const cur = guess[i];
+                if (slots[i]?.match) { nextGuess[i] = cur; used.add(cur); state.tried[i].add(cur); }
+            }
+            for (let i = 0; i < k; i++) {
+                if (nextGuess[i]) continue;
+                state.tried[i].add(guess[i]);
+                const next = candidates.find(c => !used.has(c) && !state.tried[i].has(c));
+                nextGuess[i] = next || guess[i];
+                used.add(nextGuess[i]);
+            }
+            if (nextGuess.every((value, index) => value === guess[index])) {
+                // 所有组合都试完仍未匹配：交给下一轮（届时通常会满足 can_reveal 直接揭示）
+                state.tried = Array.from({ length: k }, () => new Set<number>());
+                blockedResearch.set(dishId, now + 60_000);
+                fatal = true;
+                break;
+            }
+            guess = nextGuess;
+            state.guess = guess;
+            await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        if (!matched) continue;
         try {
             const reply = await execute('researchRecipe', { dishId });
-            const state = toNum(reply?.recipe?.recipe_state);
-            if (state === 4) {
-                log('餐厅', `开始研发 ${dish.name}`, { module: 'restaurant', event: 'restaurant_research', result: 'ok' });
-                return dish.name;
-            }
+            const stateCode = toNum(reply?.recipe?.recipe_state);
+            researchTrials.delete(dishId);
+            log('餐厅', `开始研发 ${dish.name}${stateCode && stateCode !== 4 ? `（状态 ${stateCode}）` : ''}`, { module: 'restaurant', event: 'restaurant_research', result: 'ok' });
+            return dish.name;
         } catch (error) {
+            if (isBusyError(error)) { noteBusy('研发'); return ''; }
             blockedResearch.set(dishId, now + 10 * 60_000);
             noteError('研发', error);
         }
@@ -233,11 +371,18 @@ function chooseJob(overview: any): number {
 }
 
 async function autoHire(): Promise<number> {
+    if (isFeatureBlocked('staff')) return 0;
     const overview = await execute('getEmployOverview');
     const worker = overview?.employer_state || {};
     const staffs = worker.staffs || [];
     if (toNum(worker.max_staffs) > 0 && staffs.length >= toNum(worker.max_staffs)) return 0;
-    const reply = await execute('getStaffCandidates', {});
+    let reply: any;
+    try {
+        reply = await execute('getStaffCandidates', {});
+    } catch (error) {
+        if (isLockedError(error)) { blockFeature('staff', '员工功能未解锁，暂停自动雇佣/员工功能'); return 0; }
+        throw error;
+    }
     const candidates = Array.isArray(reply?.candidates) ? reply.candidates : [];
     const available = candidates.filter((row: any) => toNum(row.state) === 1 && toNum(row.target?.gid) > 0 && (row.hire_costs || []).length);
     const candidate = available.find((row: any) => toNum(row.target?.source) === 2) || available[0];
@@ -287,7 +432,14 @@ function conditionMet(cond: string | undefined, level: number, decorLevel: numbe
 }
 
 async function autoSkin(): Promise<number> {
-    const result = await execute('autoEquipBestSkins');
+    if (isFeatureBlocked('build')) return 0;
+    let result: any;
+    try {
+        result = await execute('autoEquipBestSkins');
+    } catch (error) {
+        if (isLockedError(error)) { blockFeature('build', '装修功能未解锁，暂停自动装修/皮肤'); return 0; }
+        throw error;
+    }
     const count = toNum(result?.updatedCount);
     if (count > 0) {
         log('餐厅', `自动装备最高分家具皮肤 ×${count}（+${toNum(result?.scoreGain)} 装修分）`, { module: 'restaurant', event: 'restaurant_skin', result: 'ok' });
@@ -296,13 +448,17 @@ async function autoSkin(): Promise<number> {
 }
 
 async function autoBuild(restaurant: any): Promise<number> {
+    if (isFeatureBlocked('build')) return 0;
     try {
         const placed = await execute('autoPlaceTables');
         if (toNum(placed?.placedCount) > 0) {
-            log('餐厅', `自动摆放空闲桌椅 ×${toNum(placed.placedCount)}`, { module: 'restaurant', event: 'restaurant_build', result: 'ok' });
-            return toNum(placed.placedCount);
+            log('餐厅', `自动摆放空闲桌椅 ×${toNum(placed?.placedCount)}`, { module: 'restaurant', event: 'restaurant_build', result: 'ok' });
+            return toNum(placed?.placedCount);
         }
-    } catch {}
+    } catch (error) {
+        if (isLockedError(error)) { blockFeature('build', '装修功能未解锁，暂停自动装修/皮肤'); return 0; }
+        if (isBusyError(error)) throw error;
+    }
     const level = toNum(restaurant?.profile?.level);
     const decorLevel = toNum(restaurant?.score?.decor_level);
     const balance = await getItemBalance(1034);
@@ -339,9 +495,23 @@ async function autoBuild(restaurant: any): Promise<number> {
             await execute('upgradeFurniture', { instanceId: toNum(item.instance_id) });
             log('餐厅', `自动升级家具 ${config.furniture_type} Lv.${currentLevel}→${nextLevel}`, { module: 'restaurant', event: 'restaurant_build', result: 'ok' });
             return 1;
-        } catch {}
+        } catch (error) {
+            if (isLockedError(error)) { blockFeature('build', '装修功能未解锁，暂停自动装修/皮肤'); return 0; }
+            if (isBusyError(error)) throw error;
+        }
     }
     return 0;
+}
+
+/** 清理自己餐厅里的好友互动道具（SocialItem）：餐厅社交页有可清理项时自动清理。 */
+async function autoCleanSocial(restaurant: any): Promise<number> {
+    const items = Array.isArray(restaurant?.social?.social_items) ? restaurant.social.social_items : [];
+    const ids = items.map((row: any) => toNum(row?.instance_id)).filter((id: number) => id > 0);
+    if (!ids.length) return 0;
+    const reply = await execute('cleanSocialItems', { instanceIds: ids });
+    const cleaned = toNum(reply?.cleaned_count) || ids.length;
+    log('餐厅', `自动清理餐厅社交物品 ×${cleaned}`, { module: 'restaurant', event: 'restaurant_clean_social', result: 'ok' });
+    return cleaned;
 }
 
 async function claimGrowthFunds(): Promise<number> {
@@ -473,13 +643,22 @@ async function run(): Promise<void> {
                 try { const n = await autoStudy(); if (n) actions.push(`偷师${n}`); } catch (error) { noteError('偷师', error); }
             }
             if (enabled('restaurant_auto_staff_claim')) {
-                try { const n = await autoStaffClaim(); if (n) actions.push(`领工资${n}`); } catch (error) { noteError('员工工资', error); }
+                try { const n = await autoStaffClaim(); if (n) actions.push(`领工资${n}`); } catch (error) {
+                    if (isLockedError(error)) blockFeature('staff', '员工功能未解锁，暂停自动雇佣/员工功能');
+                    else noteError('员工工资', error);
+                }
             }
             if (enabled('restaurant_auto_hire')) {
-                try { const n = await autoHire(); if (n) actions.push(`雇佣${n}`); } catch (error) { noteError('雇佣', error); }
+                try { const n = await autoHire(); if (n) actions.push(`雇佣${n}`); } catch (error) {
+                    if (isLockedError(error)) blockFeature('staff', '员工功能未解锁，暂停自动雇佣/员工功能');
+                    else noteError('雇佣', error);
+                }
             }
             if (enabled('restaurant_auto_use_takeout')) {
                 try { const n = await autoUseTakeout(); if (n) actions.push(`使用外卖${n}`); } catch (error) { noteError('使用外卖', error); }
+            }
+            if (enabled('restaurant_auto_clean_social')) {
+                try { const n = await autoCleanSocial(restaurant); if (n) actions.push(`清理社交物品${n}`); } catch (error) { if (isBusyError(error)) throw error; noteError('清理社交物品', error); }
             }
             if (enabled('restaurant_event_claim')) {
                 try { const n = await claimEvents(); if (n) actions.push(`活动领奖${n}`); } catch (error) { noteError('活动领奖', error); }

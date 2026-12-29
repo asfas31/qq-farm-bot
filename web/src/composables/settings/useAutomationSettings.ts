@@ -136,6 +136,7 @@ const defaultAutomation = {
   restaurant_auto_staff_claim: true,
   restaurant_auto_hire: true,
   restaurant_auto_use_takeout: true,
+  restaurant_auto_clean_social: true,
   restaurant_event_claim: true,
   restaurant_auto_tasks: true,
   restaurant_auto_daily_gift: true,

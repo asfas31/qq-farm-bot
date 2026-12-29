@@ -55,6 +55,8 @@ async function autoEquipBestSkins(): Promise<{ updatedCount: number; scoreGain: 
         }
     }
     if (!updated.length) return { updatedCount: 0, scoreGain: 0 };
+    // 服务端要求先预览再保存（直接 SaveLayout 会报 1054410 缺少有效预览或版本不匹配）
+    await rpc('previewSaveLayout', { layout_id: layoutId, change: { updated } });
     await rpc('saveLayout', { layout_id: layoutId, change: { updated }, name: String(layout.name || '') }, true);
     return { updatedCount: updated.length, scoreGain };
 }
@@ -80,8 +82,9 @@ async function autoPlaceTables(): Promise<{ placedCount: number; message?: strin
     }
 
     const refTable = placedTables[0];
-    const zoneId = toNum(refTable?.placement?.zone_id) || 1;
-    const direction = toNum(refTable?.placement?.direction) || 1;
+    // 桌椅区 zone_id 实测为 102；旧逻辑在还没有任何桌椅时退回 1 会被服务端判定摆放规范不符
+    const zoneId = toNum(refTable?.placement?.zone_id) || 102;
+    const direction = toNum(refTable?.placement?.direction) || 2;
     const maxX = Math.max(10, toNum(restaurant?.expansion?.x) || toNum(layoutReply?.expansion?.x) || 14);
     const maxY = Math.max(10, toNum(restaurant?.expansion?.y) || toNum(layoutReply?.expansion?.y) || 14);
 
@@ -93,17 +96,31 @@ async function autoPlaceTables(): Promise<{ placedCount: number; message?: strin
             }
         }
     };
+    // 任意分区/图层的家具占格都算占用，避免把桌椅摆到墙饰、灶台等已有家具的格子上被服务端拒绝
     for (const f of placedFurnitures) {
         const p = f?.placement;
-        if (!p || (zoneId && toNum(p.zone_id) && toNum(p.zone_id) !== zoneId)) continue;
+        if (!p) continue;
         const meta = cfg.getRestaurantFurniture(toNum(f.item_id));
         const w = toNum(meta?.grid_size?.width) || 1;
         const h = toNum(meta?.grid_size?.height) || 1;
         markOccupied(toNum(p.position_x), toNum(p.position_y), w, h);
     }
 
+    // 优先只在布局的「地面铺装」区域里找空位：cell_id 编码为 y*10000 + x
+    const covers = Array.isArray(layout.covers) ? layout.covers : [];
+    const coverCells = new Set<string>();
+    for (const cover of covers) {
+        const ids = Array.isArray(cover?.cell_ids) ? cover.cell_ids : [];
+        for (const raw of ids) {
+            const cell = toNum(raw);
+            if (cell > 0) coverCells.add(`${cell % 10000},${Math.floor(cell / 10000)}`);
+        }
+    }
+    const useFloorCells = coverCells.size > 0;
+
     const maxPlace = tableLimit > 0 ? Math.min(idleTables.length, tableLimit - placedTables.length) : idleTables.length;
     const added: any[] = [];
+    let lastPreviewError = '';
     for (let idx = 0; idx < maxPlace; idx++) {
         const table = idleTables[idx];
         const meta = cfg.getRestaurantFurniture(toNum(table.item_id));
@@ -111,32 +128,43 @@ async function autoPlaceTables(): Promise<{ placedCount: number; message?: strin
         const h = toNum(meta?.grid_size?.height) || 2;
         let chosen: any = null;
         let attempts = 0;
-        for (let y = 2; y < maxY - h && !chosen && attempts < 24; y++) {
-            for (let x = 2; x < maxX - w && !chosen && attempts < 24; x++) {
-                let free = true;
-                for (let dx = 0; dx < w && free; dx++) {
-                    for (let dy = 0; dy < h && free; dy++) {
-                        if (occupied.has(`${x + dx},${y + dy}`)) free = false;
-                    }
+        const maxPreviewAttempts = 12;
+        const tryCandidate = async (x: number, y: number): Promise<boolean> => {
+            for (let dx = 0; dx < w; dx++) {
+                for (let dy = 0; dy < h; dy++) {
+                    const key = `${x + dx},${y + dy}`;
+                    if (occupied.has(key)) return false;
+                    if (useFloorCells && !coverCells.has(key)) return false;
                 }
-                if (!free) continue;
-                attempts++;
-                const candidate = {
-                    instance_id: toNum(table.instance_id),
-                    item_id: toNum(table.item_id),
-                    placement: { zone_id: zoneId, position_x: x, position_y: y, direction },
-                    skin: table.skin ? { skin_id: toNum(table.skin.skin_id) } : undefined,
-                };
-                try {
-                    await rpc('previewSaveLayout', { layout_id: layoutId, change: { added: [...added, candidate] } });
-                    chosen = candidate;
-                    markOccupied(x, y, w, h);
-                } catch {}
+            }
+            attempts++;
+            const candidate = {
+                instance_id: toNum(table.instance_id),
+                item_id: toNum(table.item_id),
+                placement: { zone_id: zoneId, position_x: x, position_y: y, direction },
+                skin: table.skin ? { skin_id: toNum(table.skin.skin_id) } : undefined,
+            };
+            try {
+                await rpc('previewSaveLayout', { layout_id: layoutId, change: { added: [...added, candidate] } });
+                chosen = candidate;
+                markOccupied(x, y, w, h);
+                return true;
+            } catch (error: any) {
+                lastPreviewError = String(error?.message || error || '');
+                if (/1020002|网络繁忙/.test(lastPreviewError)) throw error;
+                return false;
+            }
+        };
+        for (let y = 2; y < maxY - h && !chosen && attempts < maxPreviewAttempts; y++) {
+            for (let x = 2; x < maxX - w && !chosen && attempts < maxPreviewAttempts; x++) {
+                if (await tryCandidate(x, y)) break;
             }
         }
         if (chosen) added.push(chosen);
     }
-    if (!added.length) return { placedCount: 0, message: '未找到可用的空闲摆放坐标，请先扩建餐厅或调整布局' };
+    if (!added.length) return { placedCount: 0, message: lastPreviewError ? `未找到合法的桌椅摆放坐标：${lastPreviewError}` : '未找到可用的空闲摆放坐标，请先扩建餐厅或调整布局' };
+    // 最后一次预览可能停在失败候选上，保存前必须用最终变更重新预览，否则报 1054410（缺少有效预览或版本不匹配）
+    await rpc('previewSaveLayout', { layout_id: layoutId, change: { added } });
     await rpc('saveLayout', { layout_id: layoutId, change: { added }, name: String(layout.name || '') }, true);
     return { placedCount: added.length };
 }

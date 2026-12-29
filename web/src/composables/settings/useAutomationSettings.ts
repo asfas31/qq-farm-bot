@@ -128,6 +128,22 @@ const defaultAutomation = {
   travel_auto_accept_invite: false,
   travel_auto_invite_uids: [] as string[],
   travel_auto_accept_uids: [] as string[],
+  // 餐厅经营自动化（全自动默认全开，可在「设置 → 账号设置 → 餐厅」单独关闭）
+  restaurant_auto_orders: true,
+  restaurant_auto_restock: true,
+  restaurant_auto_research: true,
+  restaurant_auto_study: true,
+  restaurant_auto_staff_claim: true,
+  restaurant_auto_hire: true,
+  restaurant_auto_use_takeout: true,
+  restaurant_event_claim: true,
+  restaurant_auto_tasks: true,
+  restaurant_auto_daily_gift: true,
+  restaurant_auto_build: true,
+  restaurant_auto_skin: true,
+  restaurant_check_seconds: 300,
+  restaurant_check_minutes: 5,
+  restaurant_restock_threshold_percent: 20,
   ...RANCH_AUTOMATION_DEFAULTS,
 }
 

@@ -16,7 +16,7 @@ import { useFriendStore } from '@/stores/friend'
 import { mysteryShopSelectionSummary } from '@/utils/mystery-shop'
 import { isRanchActionActive, isRanchFeedStage, isRanchGroupOn, RANCH_AUTOMATION_DEFAULTS, RANCH_AUTOMATION_GROUPS, RANCH_AUTOMATION_LIMITS, RANCH_AUTOMATION_SWITCHES, RANCH_BAG_FALLBACK_OPTIONS, RANCH_FEED_STAGE_HINTS, RANCH_FEED_STAGE_OPTIONS, RANCH_GIANT_BOOK_FALLBACK_OPTIONS, RANCH_STRATEGY_OPTIONS, ranchUsesPreferredAnimal, setRanchGroupEnabled } from '@/utils/ranch'
 
-type ModuleKey = 'planting' | 'fertilizer' | 'friends' | 'steal' | 'merchant' | 'rare_shop' | 'activity' | 'ranch'
+type ModuleKey = 'planting' | 'fertilizer' | 'friends' | 'steal' | 'merchant' | 'rare_shop' | 'activity' | 'ranch' | 'restaurant'
 
 const props = defineProps<{
   currentAccountName: string | null
@@ -126,7 +126,35 @@ const moduleInfo: Record<ModuleKey, { title: string, description: string, icon: 
   rare_shop: { title: '稀有商店', description: '自动购买稀有种子并看广告换架', icon: 'i-carbon-flash', image: '', tone: 'amber' },
   activity: { title: '日常与活动', description: '日常任务、活动奖励和活动道具', icon: 'i-carbon-events', image: '/game-config/module_icons/activity-task.png', tone: 'violet' },
   ranch: { title: '牧场', description: '栏舍养殖、牧草罐头、好友牧场与每日奖励', icon: 'i-carbon-wheat', image: '/game-config/module_icons/ranch.png', tone: 'lime' },
+  restaurant: { title: '餐厅', description: '订单上菜结账、补货、研发、员工、活动与装修自动化', icon: 'i-carbon-restaurant', image: '', tone: 'amber' },
 }
+
+// 餐厅经营：全自动脚本默认全部开启，可按账号单独关闭。
+const RESTAURANT_SWITCHES = [
+  { key: 'restaurant_auto_orders', label: '自动上菜 / 结账', desc: '自动处理在桌订单：上菜、结账。' },
+  { key: 'restaurant_auto_restock', label: '自动补货', desc: '菜品余量不超过阈值时自动补满餐槽。' },
+  { key: 'restaurant_auto_research', label: '自动研发菜谱', desc: '有可研发菜谱时自动投入研发。' },
+  { key: 'restaurant_auto_study', label: '自动学艺 / 偷师', desc: '自动派遣学艺、收取偷师成果。' },
+  { key: 'restaurant_auto_staff_claim', label: '自动领取员工工资', desc: '员工工资可领时自动领取。' },
+  { key: 'restaurant_auto_hire', label: '自动雇佣员工', desc: '有空缺且符合条件时自动雇佣。' },
+  { key: 'restaurant_auto_use_takeout', label: '自动使用外卖道具', desc: '背包有外卖道具时自动使用换取菜品收益。' },
+  { key: 'restaurant_event_claim', label: '自动领取活动奖励', desc: '自动领取开业大吉任务/里程碑、餐厅相聚邀请礼等活动奖励。' },
+  { key: 'restaurant_auto_tasks', label: '自动领取餐厅任务', desc: '餐厅任务可领时自动领取。' },
+  { key: 'restaurant_auto_daily_gift', label: '自动领取每日礼包', desc: '餐厅每日免费礼包自动领取。' },
+  { key: 'restaurant_auto_build', label: '自动推进装修', desc: '自动升级家具/推进装修目标。' },
+  { key: 'restaurant_auto_skin', label: '自动装备家具皮肤', desc: '自动为家具换上已拥有的更高评分皮肤。' },
+]
+const restaurantKeys = RESTAURANT_SWITCHES.map(item => item.key)
+const restaurantEnabledCount = computed(() => restaurantKeys.filter(key => automation.value?.automation?.[key] !== false).length)
+function setAllRestaurantSwitches(enabled: boolean) {
+  for (const key of restaurantKeys)
+    automation.value.automation[key] = enabled
+}
+function setAllRestaurant(enabled: boolean) {
+  setAllRestaurantSwitches(enabled)
+  emit('save', 'restaurant', true)
+}
+
 
 const activeInfo = computed(() => activeModule.value ? moduleInfo[activeModule.value] : null)
 
@@ -251,6 +279,13 @@ function summaryTags(key: ModuleKey) {
       `巡查间隔 ${ranchCheckMinutes.value} 分钟`,
     ]
   }
+  if (key === 'restaurant') {
+    return [
+      `生效 ${restaurantEnabledCount.value}/${RESTAURANT_SWITCHES.length} 项`,
+      `巡查间隔 ${Number(automation.value.automation.restaurant_check_seconds) || 300} 秒`,
+      `补货阈值 ${Number(automation.value.automation.restaurant_restock_threshold_percent) || 20}%`,
+    ]
+  }
   return [
     automation.value.automation.task ? '自动完成日常任务' : '不做日常',
     automation.value.automation.pet_auto_feed && `宠物看护 ${automation.value.automation.pet_auto_feed_target_days || 3} 天`,
@@ -284,6 +319,8 @@ function moduleEnabled(key: ModuleKey) {
     return automation.value.automation.rare_shop_auto_refresh === true
   if (key === 'ranch')
     return automation.value.automation.ranch_enabled === true
+  if (key === 'restaurant')
+    return restaurantEnabledCount.value > 0
   return activityEnabledCount.value > 0 || automation.value.automation.pet_auto_feed || automation.value.automation.task
 }
 
@@ -311,6 +348,10 @@ function setModuleEnabled(key: ModuleKey, enabled: boolean) {
   else if (key === 'ranch') {
     // 牧场总开关只负责暂停/恢复：不修改任何分组或子项开关，关闭后配置原样保留。
     automation.value.automation.ranch_enabled = enabled
+  }
+  else if (key === 'restaurant') {
+    // 餐厅总开关：一键全开/全关餐厅自动化子项。
+    setAllRestaurantSwitches(enabled)
   }
   else {
     automation.value.automation.task = enabled
@@ -917,6 +958,66 @@ watch(() => props.currentAccountId, loadQixiFriends)
                 <BaseSwitch v-model="automation.automation.rare_shop_purchase_notify" label="消息推送" />
                 <p class="mt-2 text-xs text-gray-500 leading-5 dark:text-gray-400">
                   购买完成后是否推送通知。
+                </p>
+              </section>
+            </div>
+
+            <div v-else-if="activeModule === 'restaurant'" class="space-y-4">
+              <section class="border border-gray-100 rounded-lg bg-gray-50/70 p-4 space-y-3 dark:border-gray-700 dark:bg-gray-900/25">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div class="text-sm text-gray-700 font-medium dark:text-gray-300">餐厅全自动（默认全部开启）</div>
+                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">脚本默认全自动经营餐厅；不想执行的项目可在下方逐个关闭，或一键全关。首轮约 45 秒后运行。</p>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <BaseButton size="sm" variant="secondary" :disabled="saving" @click="setAllRestaurant(true)">全部开启</BaseButton>
+                    <BaseButton size="sm" variant="secondary" :disabled="saving" @click="setAllRestaurant(false)">全部关闭</BaseButton>
+                  </div>
+                </div>
+                <div class="grid gap-3 sm:grid-cols-2">
+                  <BaseInput
+                    v-model.number="automation.automation.restaurant_check_seconds"
+                    label="餐厅巡查间隔（秒，30–3600）"
+                    type="number"
+                    :min="30"
+                    :max="3600"
+                  />
+                  <BaseInput
+                    v-model.number="automation.automation.restaurant_restock_threshold_percent"
+                    label="菜品余量不超过（%）时自动补货（1–100）"
+                    type="number"
+                    :min="1"
+                    :max="100"
+                  />
+                </div>
+              </section>
+
+              <section class="border border-gray-100 rounded-lg p-4 space-y-3 dark:border-gray-700">
+                <div class="text-sm text-gray-700 font-medium dark:text-gray-300">自动化项目</div>
+                <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                  <div
+                    v-for="sw in RESTAURANT_SWITCHES"
+                    :key="sw.key"
+                    class="min-w-0 flex items-center justify-between gap-4 border border-gray-100 rounded-lg bg-gray-50/70 px-3 py-2.5 dark:border-gray-700 dark:bg-gray-900/40"
+                  >
+                    <div class="min-w-0">
+                      <div :id="`restaurant-setting-${sw.key}`" class="text-sm text-gray-800 font-medium leading-5 dark:text-gray-200">
+                        {{ sw.label }}
+                      </div>
+                      <p class="mt-1 text-xs text-gray-500 leading-5 dark:text-gray-400">
+                        {{ sw.desc }}
+                      </p>
+                    </div>
+                    <BaseSwitch
+                      v-model="automation.automation[sw.key]"
+                      class="shrink-0"
+                      :disabled="saving"
+                      :aria-labelledby="`restaurant-setting-${sw.key}`"
+                    />
+                  </div>
+                </div>
+                <p class="text-xs text-gray-500 dark:text-gray-400">
+                  开关默认全部开启（含消耗类的研发、雇佣、外卖、装修、皮肤）。餐厅相关开关保存后同样立即下发到运行中的账号；读取页面时没有「餐厅未创建/未解锁」提示则说明尚未创建餐厅，脚本会自动跳过。
                 </p>
               </section>
             </div>

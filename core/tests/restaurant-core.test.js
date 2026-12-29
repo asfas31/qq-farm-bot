@@ -50,12 +50,12 @@ test('restaurant automation defaults keep spending actions opt-in and clamp nume
     assert.equal(auto.restaurant_auto_daily_gift, true);
     assert.equal(auto.restaurant_event_claim, true);
     assert.equal(auto.restaurant_auto_staff_claim, true);
-    // Spending / item-consuming switches default to opt-in (false)
-    assert.equal(auto.restaurant_auto_research, false);
-    assert.equal(auto.restaurant_auto_hire, false);
-    assert.equal(auto.restaurant_auto_use_takeout, false);
-    assert.equal(auto.restaurant_auto_build, false);
-    assert.equal(auto.restaurant_auto_skin, false);
+    // 全自动默认：消耗/经营类开关也默认开启（可在面板关闭）
+    assert.equal(auto.restaurant_auto_research, true);
+    assert.equal(auto.restaurant_auto_hire, true);
+    assert.equal(auto.restaurant_auto_use_takeout, true);
+    assert.equal(auto.restaurant_auto_build, true);
+    assert.equal(auto.restaurant_auto_skin, true);
     assert.equal(auto.restaurant_check_minutes, 5);
     assert.equal(auto.restaurant_check_seconds, 300);
     assert.equal(auto.restaurant_restock_threshold_percent, 20);

@@ -136,6 +136,8 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         restaurant_auto_use_takeout: true,
         /** 自动清理自己餐厅里的好友互动道具（SocialItem） */
         restaurant_auto_clean_social: true,
+        /** 自动好友餐厅互动：可偷菜时偷菜（moochDish）、可清垃圾时帮清垃圾（cleanTrash） */
+        restaurant_auto_friend_interact: true,
         restaurant_event_claim: true,
         restaurant_auto_tasks: true,
         restaurant_auto_daily_gift: true,

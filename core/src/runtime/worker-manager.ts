@@ -53,7 +53,7 @@ interface WorkerManagerOptions {
     addAccountLog: (action: string, msg: string, accountId?: string, accountName?: string, extra?: any) => void;
     normalizeStatusForPanel: (data: any, accountId: string, accountName: string) => any;
     buildConfigSnapshotForAccount: (accountId: string) => any;
-    getOfflineAutoDeleteMs: () => number;
+    getOfflineAutoDeleteMs: (accountId?: string) => number;
     triggerOfflineReminder: (payload: any) => void;
     sendConfiguredPush?: (payload: any) => Promise<void> | void;
     addOrUpdateAccount: (acc: any) => any;
@@ -164,6 +164,7 @@ function createWorkerManager(options: WorkerManagerOptions) {
             stopping: false,
             disconnectedSince: 0,
             autoDeleteTriggered: false,
+            everConnected: false,
             terminalHandled: false,
             wsError: null,
         };
@@ -378,6 +379,7 @@ function createWorkerManager(options: WorkerManagerOptions) {
             if (connected) {
                 worker.disconnectedSince = 0;
                 worker.autoDeleteTriggered = false;
+                worker.everConnected = true;
                 worker.wsError = null;
                 // 上线/重连成功通知（QQ 机器人事件通知，只在 离线→在线 的边沿触发一次）
                 if (!worker.notifiedOnline) {
@@ -396,8 +398,10 @@ function createWorkerManager(options: WorkerManagerOptions) {
                 const now = Date.now();
                 if (!worker.disconnectedSince) worker.disconnectedSince = now;
                 const offlineMs = now - worker.disconnectedSince;
-                const autoDeleteMs = getOfflineAutoDeleteMs();
-                if (!worker.autoDeleteTriggered && offlineMs >= autoDeleteMs) {
+                const autoDeleteMs = getOfflineAutoDeleteMs(accountId);
+                // 刚启动、尚未成功连接过的账号给 10 分钟宽限，避免服务重启时连接稍慢就被当成“持续离线”直接删号
+                const deleteAfterMs = worker.everConnected ? autoDeleteMs : Math.max(autoDeleteMs, 10 * 60_000);
+                if (!worker.autoDeleteTriggered && offlineMs >= deleteAfterMs) {
                     worker.autoDeleteTriggered = true;
                     const offlineMin = Math.floor(offlineMs / 60000);
                     log('系统', `账号 ${worker.name} 持续离线 ${offlineMin} 分钟，自动删除账号信息`);

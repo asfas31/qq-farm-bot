@@ -139,10 +139,10 @@ onUnmounted(() => {
         <BaseInput
           v-if="config.channel !== 'smtp'"
           v-model.number="config.offlineDeleteSec"
-          label="离线删除账号 (秒)"
+          label="离线删除账号 (秒，0=不删，最少按 60 秒生效)"
           type="number"
           min="0"
-          placeholder="0 表示不删除"
+          placeholder="0 表示不删除；非 0 最少按 60 秒生效"
         />
         <BaseInput
           v-else

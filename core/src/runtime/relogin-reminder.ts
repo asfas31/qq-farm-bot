@@ -20,10 +20,16 @@ interface OfflineReminderPayload {
 function createReloginReminderService(options: ReloginReminderOptions) {
     const { store, sendPushooMessage, log } = options;
 
-    function getOfflineAutoDeleteMs(): number {
-        const cfg = store.getOfflineReminder ? store.getOfflineReminder() : null;
+    /**
+     * 离线自动删除账号的阈值：
+     * - 传入 accountId 时按该账号归属者自己的配置取（管理员账号用全局离线提醒设置，普通用户账号用其个人推送配置），
+     *   不能拿管理员的设置去删除普通用户的账号；
+     * - 0 表示永不自动删除；非 0 最少按 60 秒生效，避免误填 1 秒导致掉线/服务重启瞬间清空账号。
+     */
+    function getOfflineAutoDeleteMs(accountId?: string): number {
+        const cfg = accountId ? resolveReminderConfig(accountId) : (store.getOfflineReminder ? store.getOfflineReminder() : null);
         const sec = Math.max(0, Number.parseInt(cfg?.offlineDeleteSec, 10) || 0);
-        return sec === 0 ? Infinity : sec * 1000;
+        return sec === 0 ? Infinity : Math.max(60, sec) * 1000;
     }
 
     /**

@@ -38,6 +38,12 @@ const API_CALL_TIMEOUTS_MS: Record<string, number> = {
     // 与 useItem 同类：后台巡查占用互斥队列时默认 10s 会直接以 API Timeout 失败，前端只看到「锁定失败」。
     setItemsLocked: 40000,
     purchaseMallProduct: 40000,
+    // 餐厅页面/面板操作与牧场同理：内部要排在账号自动化互斥队列之后，并可能切换餐厅场景再恢复原场景
+    // （登录场景 + 读取 + 恢复场景可能串多个 RPC）。默认 10s 会在后台巡查/好友互动期间误报 API Timeout，
+    // 前端把 API Timeout 映射成「游戏服务响应超时」并回退显示默认的 Lv.0 / 0，看上去像 worker 卡死。
+    getRestaurantPage: 60000,
+    operateRestaurant: 60000,
+    claimRestaurantEvents: 60000,
 };
 
 interface WorkerManagerOptions {

@@ -86,6 +86,9 @@ export interface WorkerApiDispatcherDependencies {
 }
 
 export class WorkerApiDispatcher {
+    /** 同一页面正在读取时复用同一个 Promise，避免前端轮询/重复点击在自动化队列里堆积重复的餐厅场景切换任务。 */
+    private readonly restaurantPageInflight = new Map<string, Promise<any>>();
+
     constructor(private readonly dependencies: WorkerApiDispatcherDependencies) {}
 
     async handle(msg: any): Promise<void> {
@@ -692,9 +695,18 @@ export class WorkerApiDispatcher {
                     };
                     break;
                 }
-                case 'getRestaurantPage':
-                    result = await require('../services/restaurant/service').getPage(String(args[0] || 'overview'));
+                case 'getRestaurantPage': {
+                    const page = String(args[0] || 'overview');
+                    let pending = this.restaurantPageInflight.get(page);
+                    if (!pending) {
+                        pending = Promise.resolve()
+                            .then(() => require('../services/restaurant/service').getPage(page))
+                            .finally(() => { this.restaurantPageInflight.delete(page); });
+                        this.restaurantPageInflight.set(page, pending);
+                    }
+                    result = await pending;
                     break;
+                }
                 case 'operateRestaurant':
                     result = await require('../services/restaurant/actions').manual(String(args[0] || ''), args[1]);
                     break;

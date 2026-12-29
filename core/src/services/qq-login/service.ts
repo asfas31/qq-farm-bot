@@ -107,7 +107,20 @@ async function requestNapCat(path: string, body: Record<string, unknown>, requir
 }
 
 async function createLoginTask(): Promise<QqLoginTask> {
-    return normalizeTask(await requestNapCat('/api/qq/login/qrcode', {}));
+    // NapCat 内核仍残留上一个 QQ 登录态时，新任务会直接返回 confirmed（并配 1x1 占位二维码），
+    // 若把它当成用户扫码成功，就会自动取上一个 QQ 的 Code 并登录旧账号，导致无法添加其他账号。
+    // 这里检测到“刚创建就已确认”时先注销旧会话并重新取码，绝不直接复用旧账号。
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+        const task = normalizeTask(await requestNapCat('/api/qq/login/qrcode', {}));
+        if (task.status !== 'confirmed')
+            return task;
+        try {
+            await requestNapCat('/api/qq/logout', { taskId: task.taskId }, false);
+        }
+        catch {}
+        await new Promise(resolve => setTimeout(resolve, 800));
+    }
+    throw new Error('NapCat 仍保留着上一个 QQ 的登录会话，请稍后重试或重新初始化扫码内核');
 }
 
 async function queryLoginStatus(taskId: string): Promise<QqLoginTask> {

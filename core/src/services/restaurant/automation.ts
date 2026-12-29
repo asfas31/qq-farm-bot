@@ -15,6 +15,7 @@ let lastRunAt = 0;
 let busyUntil = 0;
 let lastBusyLogAt = 0;
 const blockedResearch = new Map<number, number>();
+const blockedSpeedResearch = new Map<number, number>();
 const studyBlocked = new Map<number, number>();
 // 菜品试配进度：每道菜记住当前候选组合与每个位置已试过的食材，避免每次巡查从同一组合重试
 const researchTrials = new Map<number, { guess: number[], tried: Array<Set<number>> }>();
@@ -27,9 +28,11 @@ const SWITCH_KEYS = [
     'restaurant_auto_orders',
     'restaurant_auto_restock',
     'restaurant_auto_research',
+    'restaurant_auto_speed_research',
     'restaurant_auto_study',
     'restaurant_auto_staff_claim',
     'restaurant_auto_hire',
+    'restaurant_auto_trust_check',
     'restaurant_auto_use_takeout',
     'restaurant_auto_clean_social',
     'restaurant_auto_friend_interact',
@@ -351,6 +354,100 @@ async function autoStudy(): Promise<string> {
         }
     }
     return '';
+}
+
+/**
+ * 自动加速研发：仅对已在研发中且尚未到完成的菜品使用，每次巡查最多用 1 个加速道具，避免一次烧完库存。
+ * 加速道具由服务端按 speedUpRecipeResearch 规则扣除，不主动发起新的研发；失败后冷却 30 分钟。
+ */
+async function autoSpeedResearch(): Promise<string> {
+    if (isFeatureBlocked('speed_research')) return '';
+    const overview = await service.getRecipeRaw();
+    const rows = service.recipeList(overview);
+    const now = Date.now();
+    for (const row of rows) {
+        if (toNum(row?.recipe_state) !== 4) continue;
+        const dishId = toNum(row?.dish_id);
+        if (!dishId || (blockedSpeedResearch.get(dishId) || 0) > now) continue;
+        const endAt = toNum(row?.research_progress?.end_at_ms);
+        if (!(endAt > now)) continue;
+        try {
+            const reply = await execute('speedUpResearch', { dishId, count: 1 });
+            const name = cfg.getRestaurantDish(dishId)?.name || String(dishId);
+            const costs = (Array.isArray(reply?.costs) ? reply.costs : [])
+                .filter((c: any) => toNum(c?.count) > 0)
+                .map((c: any) => `${c.id}×${toNum(c.count)}`)
+                .join('、');
+            log('餐厅', `研发加速：${name}${costs ? `（消耗 ${costs}）` : ''}`, { module: 'restaurant', event: 'restaurant_speed_research', result: 'ok' });
+            return name;
+        } catch (error: any) {
+            if (isBusyError(error)) { noteBusy('研发加速'); return ''; }
+            blockedSpeedResearch.set(dishId, now + 30 * 60_000);
+            const text = String(error?.message || error || '');
+            if (text.includes('不足') || text.includes('未解锁') || text.includes('未开启') || text.includes('上限')) {
+                if (!isFeatureBlocked('speed_research')) {
+                    featureBlockedUntil.set('speed_research', now + 30 * 60_000);
+                    log('餐厅', '研发加速道具不足或暂不可用，30 分钟后重试', { module: 'restaurant', event: 'restaurant_speed_research', result: 'warn' });
+                }
+            } else {
+                noteError('研发加速', error);
+            }
+            return '';
+        }
+    }
+    return '';
+}
+
+/**
+ * 自动应答员工信任检查：只回应已由对方发起、尚未选择接收方选项的检查（check_id>0 且 sender_option>0、receiver_option=0）。
+ * 按当前检查服务端下发的 outcomes 收益表，为接收方选收益最高的一项；不主动发起检查、不消耗道具。
+ */
+async function autoTrustCheck(): Promise<number> {
+    if (isFeatureBlocked('trust_check')) return 0;
+    const overview = await execute('getEmployOverview');
+    const active = Array.isArray(overview?.employee_state?.active) ? overview.employee_state.active : [];
+    const nowSec = Math.floor(Date.now() / 1000);
+    let handled = 0;
+    for (const emp of active) {
+        const employmentId = toNum(emp?.employment_id);
+        if (!employmentId) continue;
+        const checks = Array.isArray(emp?.trust_checks) ? emp.trust_checks : [];
+        for (const check of checks) {
+            const checkId = toNum(check?.check_id);
+            if (!checkId) continue;
+            if (check?.has_unread_result) {
+                try { await execute('trustCheckMarkViewed', { employmentId, checkId }); } catch (error) { if (isBusyError(error)) throw error; }
+            }
+            const senderOption = toNum(check?.sender_option);
+            const receiverOption = toNum(check?.receiver_option);
+            if (!senderOption || receiverOption > 0) continue;
+            const deadlineAt = toNum(check?.deadline_at);
+            if (deadlineAt > 0 && deadlineAt <= nowSec) continue;
+            const outcomes = Array.isArray(check?.outcomes) ? check.outcomes : [];
+            let bestOption = 0;
+            let bestScore = -Infinity;
+            for (const outcome of outcomes) {
+                if (toNum(outcome?.sender_option) !== senderOption) continue;
+                const option = toNum(outcome?.receiver_option);
+                if (option <= 0) continue;
+                const result = outcome?.result || {};
+                const win = toNum(result.receiver_win);
+                const lose = toNum(result.receiver_lose);
+                const score = (win - lose) * 1_000_000 + win;
+                if (score > bestScore) { bestScore = score; bestOption = option; }
+            }
+            if (!bestOption) continue;
+            try {
+                await execute('trustCheckDecide', { employmentId, checkId, option: bestOption });
+                handled++;
+                log('餐厅', `信任检查自动应答：选择选项 ${bestOption}`, { module: 'restaurant', event: 'restaurant_trust_check', result: 'ok' });
+            } catch (error: any) {
+                if (isBusyError(error)) throw error;
+                noteError('信任检查应答', error);
+            }
+        }
+    }
+    return handled;
 }
 
 async function autoStaffClaim(): Promise<number> {
@@ -695,6 +792,9 @@ async function run(): Promise<void> {
             if (enabled('restaurant_auto_restock')) {
                 try { const n = await autoRestock(restaurant, Number(auto?.restaurant_restock_threshold_percent) || 20); if (n) actions.push(`补货${n}`); } catch (error) { noteError('补货', error); }
             }
+            if (enabled('restaurant_auto_speed_research')) {
+                try { const name = await autoSpeedResearch(); if (name) actions.push(`加速研发(${name})`); } catch (error) { noteError('研发加速', error); }
+            }
             if (enabled('restaurant_auto_research')) {
                 try { const n = await autoResearch(); if (n) actions.push(`研发${n}`); } catch (error) { noteError('研发', error); }
             }
@@ -711,6 +811,12 @@ async function run(): Promise<void> {
                 try { const n = await autoHire(); if (n) actions.push(`雇佣${n}`); } catch (error) {
                     if (isLockedError(error)) blockFeature('staff', '员工功能未解锁，暂停自动雇佣/员工功能');
                     else noteError('雇佣', error);
+                }
+            }
+            if (enabled('restaurant_auto_trust_check')) {
+                try { const n = await autoTrustCheck(); if (n) actions.push(`信任检查${n}`); } catch (error) {
+                    if (isLockedError(error)) blockFeature('trust_check', '员工功能未解锁，暂停自动应答信任检查');
+                    else noteError('信任检查', error);
                 }
             }
             if (enabled('restaurant_auto_use_takeout')) {

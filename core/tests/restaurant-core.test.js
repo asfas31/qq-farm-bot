@@ -56,6 +56,9 @@ test('restaurant automation defaults keep spending actions opt-in and clamp nume
     assert.equal(auto.restaurant_auto_use_takeout, true);
     assert.equal(auto.restaurant_auto_build, true);
     assert.equal(auto.restaurant_auto_skin, true);
+    assert.equal(auto.restaurant_auto_friend_interact, true);
+    assert.equal(auto.restaurant_auto_speed_research, true);
+    assert.equal(auto.restaurant_auto_trust_check, true);
     assert.equal(auto.restaurant_check_minutes, 5);
     assert.equal(auto.restaurant_check_seconds, 300);
     assert.equal(auto.restaurant_restock_threshold_percent, 20);

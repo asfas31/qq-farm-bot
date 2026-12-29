@@ -130,9 +130,13 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         restaurant_auto_orders: true,
         restaurant_auto_restock: true,
         restaurant_auto_research: true,
+        /** 自动加速研发：仅对已在研发中未完成的菜谱，每次巡查最多用 1 个加速道具 */
+        restaurant_auto_speed_research: true,
         restaurant_auto_study: true,
         restaurant_auto_staff_claim: true,
         restaurant_auto_hire: true,
+        /** 自动应答员工信任检查：仅回应对方已发起、待接收方选择的检查，按服务端收益表选最优 */
+        restaurant_auto_trust_check: true,
         restaurant_auto_use_takeout: true,
         /** 自动清理自己餐厅里的好友互动道具（SocialItem） */
         restaurant_auto_clean_social: true,

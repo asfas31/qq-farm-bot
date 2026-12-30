@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QQ Farm Bot · 农场 / 牧场 / 餐厅全自动控制台</title>
+  <meta name="description" content="QQ Farm Bot 是一个开源、可自托管的多账号 QQ / 微信农场、牧场、餐厅全自动控制台。17 项餐厅自动化默认全开，支持多用户卡密、消息推送、掉线守护与一键部署。">
+  <meta name="theme-color" content="#06231c">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2315803d'/%3E%3Cpath d='M32 48V28M32 34c0-9 7-16 17-16 0 10-7 17-17 17ZM32 40c0-8-6-14-15-14 0 9 6 15 15 15Z' fill='none' stroke='%23fff' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body id="top">
+  <svg class="icon-sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-sprout" viewBox="0 0 24 24"><path d="M12 21v-8"/><path d="M12 13c0-4.4 3.2-8 8-8 0 4.8-3.2 8-8 8Z"/><path d="M12 16c0-3.8-2.8-6.8-7-6.8 0 4.2 2.8 6.8 7 6.8Z"/></symbol>
+    <symbol id="i-bowl" viewBox="0 0 24 24"><path d="M4 11h16a8 8 0 0 1-16 0Z"/><path d="M8 7c0-1.5 1-2 1-3.5M12 7c0-1.5 1-2 1-3.5M16 7c0-1.5 1-2 1-3.5"/><path d="M3 20h18"/></symbol>
+    <symbol id="i-ranch" viewBox="0 0 24 24"><path d="M4 10 12 4l8 6v9a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-9Z"/><path d="M9 20v-6h6v6"/><path d="M4 10h16"/></symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/><path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z"/></symbol>
+    <symbol id="i-toggle" viewBox="0 0 24 24"><rect x="2.5" y="6.5" width="19" height="11" rx="5.5"/><circle cx="16" cy="12" r="3"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.6 2.9 8.2 7 10 4.1-1.8 7-5.4 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9Z"/><path d="M10 21h4"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9"/><path d="M16 3.1a4 4 0 0 1 0 7.8"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 2 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/></symbol>
+    <symbol id="i-wand" viewBox="0 0 24 24"><path d="m15 4 5 5L7 22l-5-5L15 4Z"/><path d="m14 9 1 1"/><path d="M6 3v3M4.5 4.5h3M19 15v3M17.5 16.5h3"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-gift" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M5 12v8h14v-8M12 8v12"/><path d="M12 8c-2-4-6-4-6-1.5S9 8 12 8Zm0 0c2-4 6-4 6-1.5S15 8 12 8Z"/></symbol>
+    <symbol id="i-brush" viewBox="0 0 24 24"><path d="M14.5 3.5 20 9l-9 9H5v-6l9.5-8.5Z"/><path d="m12 6 6 6"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-github" viewBox="0 0 24 24"><path d="M9 19c-4 1.5-4-2.5-6-3m12 6v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></symbol>
+  </svg>
+
+  <header class="site-header" id="siteHeader">
+    <nav class="nav container" aria-label="主导航">
+      <a class="brand" href="#top" aria-label="QQ Farm Bot 首页">
+        <span class="brand-mark"><svg viewBox="0 0 24 24"><use href="#i-sprout"/></svg></span>
+        <span class="brand-text"><strong>QQ Farm Bot</strong><small>农场 · 牧场 · 餐厅</small></span>
+      </a>
+      <button class="nav-toggle" id="navToggle" type="button" aria-label="打开导航" aria-expanded="false" aria-controls="navLinks">
+        <span></span><span></span><span></span>
+      </button>
+      <div class="nav-links" id="navLinks">
+        <a href="#features">核心能力</a>
+        <a href="#scenes">三大场景</a>
+        <a href="#restaurant">餐厅自动化</a>
+        <a href="#quickstart">快速开始</a>
+        <a href="#changelog">更新动态</a>
+        <a href="#faq">常见问题</a>
+        <a class="nav-github" href="https://github.com/asfas31/qq-farm-bot" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24"><use href="#i-github"/></svg> GitHub
+        </a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main">
+    <!-- ============ HERO ============ -->
+    <section class="hero">
+      <div class="hero-grid-bg" aria-hidden="true"></div>
+      <div class="orb orb-a" aria-hidden="true"></div>
+      <div class="orb orb-b" aria-hidden="true"></div>
+      <div class="orb orb-c" aria-hidden="true"></div>
+      <div class="container hero-inner">
+        <div class="hero-copy">
+          <div class="eyebrow reveal"><span class="pulse-dot"></span>开源 · 自托管 · QQ / 微信双端</div>
+          <h1 class="reveal" style="--delay:.06s">把重复交给脚本，<br><span class="grad-text">把收获留给自己。</span></h1>
+          <p class="lead reveal" style="--delay:.12s">QQ Farm Bot 是一个自带 Web 面板的多账号游戏自动化控制台。农场、牧场、餐厅一个面板全搞定——17 项餐厅自动化默认全开，你只负责偶尔打开看看收益。</p>
+          <div class="hero-actions reveal" style="--delay:.18s">
+            <a class="btn btn-primary btn-lg" href="#quickstart">快速开始 <svg viewBox="0 0 24 24"><use href="#i-arrow"/></svg></a>
+            <a class="btn btn-glass btn-lg" href="https://github.com/asfas31/qq-farm-bot" target="_blank" rel="noopener"><svg viewBox="0 0 24 24"><use href="#i-github"/></svg> 查看 GitHub</a>
+          </div>
+          <ul class="hero-points reveal" style="--delay:.24s">
+            <li><svg viewBox="0 0 24 24"><use href="#i-check"/></svg>17 项餐厅自动化，默认全部开启</li>
+            <li><svg viewBox="0 0 24 24"><use href="#i-check"/></svg>多用户卡密 · 消息推送 · 掉线二维码</li>
+            <li><svg viewBox="0 0 24 24"><use href="#i-check"/></svg>数据完全本地保存，部署方式任选</li>
+          </ul>
+        </div>
+
+        <div class="hero-visual reveal" style="--delay:.18s" aria-label="控制台界面示意">
+          <div class="mock-window">
+            <div class="window-bar">
+              <div class="traffic"><i></i><i></i><i></i></div>
+              <div class="url-bar"><span class="lock-dot"></span>localhost:3007/restaurant</div>
+              <div class="online-pill"><i></i>运行中</div>
+            </div>
+            <div class="mock-app">
+              <aside class="mock-side" aria-hidden="true">
+                <div class="mock-brand"><span></span>QQ Farm</div>
+                <div class="mock-nav-item"><i class="mni mni-home"></i>概览</div>
+                <div class="mock-nav-item"><i class="mni mni-farm"></i>农场</div>
+                <div class="mock-nav-item"><i class="mni mni-ranch"></i>牧场</div>
+                <div class="mock-nav-item active"><i class="mni mni-rest"></i>餐厅</div>
+                <div class="mock-nav-sub">个人</div>
+                <div class="mock-nav-sub">菜谱</div>
+                <div class="mock-nav-sub">员工</div>
+                <div class="mock-nav-sub">装修</div>
+                <div class="mock-nav-sub">活动</div>
+              </aside>
+              <div class="mock-main">
+                <div class="mock-head">
+                  <div>
+                    <div class="mock-kicker">RESTAURANT WORKSPACE</div>
+                    <div class="mock-title">餐厅工作空间 <span>椒香小馆 · Lv.12</span></div>
+                  </div>
+                  <div class="mock-user"><span class="avatar-dot"></span>112 · QQ 在线</div>
+                </div>
+                <div class="mock-currencies">
+                  <div><small>美食金币</small><strong>12,860</strong></div>
+                  <div><small>点券</small><strong>320</strong></div>
+                  <div><small>金豆豆</small><strong>58</strong></div>
+                  <div><small>金币</small><strong>1,204K</strong></div>
+                </div>
+                <div class="mock-grid">
+                  <div class="mock-card mock-slots">
+                    <div class="mock-card-head"><span>餐槽与经营</span><em>一键补货</em></div>
+                    <div class="mock-dish">
+                      <div class="dish-ico"><svg viewBox="0 0 24 24"><use href="#i-bowl"/></svg></div>
+                      <div class="dish-info"><b>虎皮青椒</b><small>招牌菜 · 余量 3/8</small><div class="bar"><i style="width:38%"></i></div></div>
+                      <span class="chip chip-amber">低库存</span>
+                    </div>
+                    <div class="mock-dish">
+                      <div class="dish-ico"><svg viewBox="0 0 24 24"><use href="#i-bowl"/></svg></div>
+                      <div class="dish-info"><b>四川泡菜</b><small> mastered · 余量 12/16</small><div class="bar"><i style="width:75%"></i></div></div>
+                      <span class="chip chip-green">售卖中</span>
+                    </div>
+                    <div class="mock-dish muted">
+                      <div class="dish-ico"><svg viewBox="0 0 24 24"><use href="#i-sparkles"/></svg></div>
+                      <div class="dish-info"><b>待研发菜谱</b><small>自动试配 · 揭示 · 投入</small><div class="bar"><i style="width:18%"></i></div></div>
+                      <span class="chip chip-blue">研发中</span>
+                    </div>
+                  </div>
+                  <div class="mock-card mock-tasks">
+                    <div class="mock-card-head"><span>任务与活动</span><em>全部领取</em></div>
+                    <div class="task-row"><span class="task-ico t-green">✓</span><div><b>餐厅任务</b><small>待领 2 项</small></div><span class="chip chip-green">待领 2</span></div>
+                    <div class="task-row"><span class="task-ico t-amber">◆</span><div><b>每日分享礼包</b><small>已上报 · 已领取</small></div><span class="chip chip-muted">已完成</span></div>
+                    <div class="task-row"><span class="task-ico t-blue">✦</span><div><b>餐厅活动奖励</b><small>开业大吉 · 爆单计划</small></div><span class="chip chip-blue">可领 3</span></div>
+                    <div class="task-row"><span class="task-ico t-violet">↺</span><div><b>信任检查</b><small>按收益表自动应答</small></div><span class="chip chip-muted">自动</span></div>
+                  </div>
+                  <div class="mock-card mock-stats">
+                    <div class="stat-tile"><small>员工与偷师</small><b>2 在岗 · 1 偷师中</b><span>工资自动领</span></div>
+                    <div class="stat-tile"><small>研发与装修</small><b>Lv.12 · 评分 4,820</b><span>家具皮肤已优化</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="float-chip fc-1"><span class="fc-ico"><svg viewBox="0 0 24 24"><use href="#i-bowl"/></svg></span><div><b>进入好友餐厅 · 蹭饭成功</b><small>moochDish +1 · 已离开</small></div></div>
+          <div class="float-chip fc-2"><span class="fc-ico fc-ico-green"><svg viewBox="0 0 24 24"><use href="#i-shield"/></svg></span><div><b>信任检查已应答</b><small>已选最优收益选项</small></div></div>
+          <div class="float-chip fc-3"><span class="fc-ico fc-ico-violet"><svg viewBox="0 0 24 24"><use href="#i-moon"/></svg></span><div><b>安静时段</b><small>01:00 – 07:30 · 不扰好友</small></div></div>
+        </div>
+      </div>
+
+      <div class="container">
+        <div class="metrics reveal">
+          <div class="metric"><strong>3</strong><span>农场 / 牧场 / 餐厅<br>一个面板全搞定</span></div>
+          <div class="metric"><strong>17<em>项</em></strong><span>餐厅自动化<br>默认全部开启</span></div>
+          <div class="metric"><strong>4<em>种</em></strong><span>部署方式<br>源码 / 一键脚本 / Docker / 二进制</span></div>
+          <div class="metric"><strong>100<em>%</em></strong><span>数据本地保存<br>自己的账号自己管</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ TICKER ============ -->
+    <div class="ticker" aria-hidden="true">
+      <div class="ticker-track">
+        <span>多用户与卡密</span><i>✦</i><span>17 项餐厅自动化</span><i>✦</i><span>QQ 机器人 Markdown 卡片</span><i>✦</i><span>掉线自动生成二维码</span><i>✦</i><span>安静时段</span><i>✦</i><span>进入好友餐厅蹭饭</span><i>✦</i><span>一键保存到所有账号</span><i>✦</i><span>全站暖白液态玻璃 UI</span><i>✦</i>
+        <span>多用户与卡密</span><i>✦</i><span>17 项餐厅自动化</span><i>✦</i><span>QQ 机器人 Markdown 卡片</span><i>✦</i><span>掉线自动生成二维码</span><i>✦</i><span>安静时段</span><i>✦</i><span>进入好友餐厅蹭饭</span><i>✦</i><span>一键保存到所有账号</span><i>✦</i><span>全站暖白液态玻璃 UI</span><i>✦</i>
+      </div>
+    </div>
+
+    <!-- ============ FEATURES ============ -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="kicker">WHY QQ FARM BOT</div>
+          <h2>不只是“自动点点”，<br>而是一套完整的经营后台。</h2>
+          <p>从第一块田到最后一家餐厅，从一个人的小工具到可以分享给朋友的多人面板——该有的细节，都替你想到了。</p>
+        </div>
+        <div class="feature-grid">
+          <article class="feature-card reveal">
+            <div class="f-icon f-green"><svg viewBox="0 0 24 24"><use href="#i-layers"/></svg></div>
+            <h3>三场景一站式工作台</h3>
+            <p>农场、牧场、餐厅在同一个面板里自由切换。餐厅不是只读摆设——概览、菜谱、员工、装修、好友、商城、活动全部可操作。</p>
+          </article>
+          <article class="feature-card reveal" style="--delay:.05s">
+            <div class="f-icon f-amber"><svg viewBox="0 0 24 24"><use href="#i-bowl"/></svg></div>
+            <h3>17 项餐厅自动化</h3>
+            <p>上菜结账、补货、研发 / 加速、偷师、工资、雇佣、信任检查应答、装修、皮肤、分享礼包与好友互动……全部默认开启，也可逐项关闭。</p>
+          </article>
+          <article class="feature-card reveal" style="--delay:.1s">
+            <div class="f-icon f-lime"><svg viewBox="0 0 24 24"><use href="#i-toggle"/></svg></div>
+            <h3>总开关与一键同步</h3>
+            <p>一个「全部自动化总开关」暂停所有动作并暂存原开关，重新打开自动恢复；一键保存到所有账号，同步全部开关并逐账号回读校验。</p>
+          </article>
+          <article class="feature-card reveal">
+            <div class="f-icon f-violet"><svg viewBox="0 0 24 24"><use href="#i-shield"/></svg></div>
+            <h3>会推送的掉线守护</h3>
+            <p>账号上线、登录失效、到期、流水、注册与安全告警都能推送到 QQ 官方机器人；掉线自动生成登录二维码并展示在面板顶部。</p>
+          </article>
+          <article class="feature-card reveal" style="--delay:.05s">
+            <div class="f-icon f-sky"><svg viewBox="0 0 24 24"><use href="#i-users"/></svg></div>
+            <h3>分享给朋友，也井井有条</h3>
+            <p>超级管理员 + 卡密注册普通用户，账号按归属隔离；卡密可生成、续期、停用，免费领取活动与卡密管理共用一份库存。</p>
+          </article>
+          <article class="feature-card reveal" style="--delay:.1s">
+            <div class="f-icon f-rose"><svg viewBox="0 0 24 24"><use href="#i-sparkles"/></svg></div>
+            <h3>好看，而且越用越顺手</h3>
+            <p>全站暖白液态玻璃设计，餐厅全页主题化：圆角卡片、图标块、状态胶囊、渐变进度条；390px 手机上也零横向溢出。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ SCENES ============ -->
+    <section class="section section-soft" id="scenes">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="kicker">ONE PANEL · THREE WORLDS</div>
+          <h2>三大场景，各有一整套自动化。</h2>
+          <p>不是简单地把按钮堆在一起，而是把每个场景的日常流程跑通、跑稳。</p>
+        </div>
+
+        <div class="scene-tabs reveal" role="tablist" aria-label="游戏场景">
+          <button class="scene-tab active" role="tab" aria-selected="true" data-scene="restaurant" id="tab-restaurant"><svg viewBox="0 0 24 24"><use href="#i-bowl"/></svg>餐厅<em>17 项自动化</em></button>
+          <button class="scene-tab" role="tab" aria-selected="false" data-scene="ranch" id="tab-ranch"><svg viewBox="0 0 24 24"><use href="#i-ranch"/></svg>牧场<em>养殖与每日收益</em></button>
+          <button class="scene-tab" role="tab" aria-selected="false" data-scene="farm" id="tab-farm"><svg viewBox="0 0 24 24"><use href="#i-sprout"/></svg>农场<em>种植与图鉴</em></button>
+        </div>
+
+        <div class="scene-panel active" data-panel="restaurant" role="tabpanel" aria-labelledby="tab-restaurant">
+          <div class="scene-copy">
+            <span class="tag tag-amber">RESTAURANT</span>
+            <h3>把餐厅交给最稳的那个“店长”。</h3>
+            <p>从订单到研发、从员工到装修，再到活动领奖与好友互动——它知道什么时候该做什么，也知道什么时候该等一等。</p>
+            <ul class="check-list">
+              <li><b>经营全链路</b>：自动上菜 / 结账、按阈值补货、自动试配并记住组合的菜谱研发、研发中加速（每次最多 1 个道具）。</li>
+              <li><b>员工与社交</b>：领工资、自动雇佣、按收益表应答信任检查；进入好友餐厅 Scene 后自动蹭饭、读取访客视图帮清垃圾。</li>
+              <li><b>福利与装修</b>：餐厅任务、每日礼包、每日分享礼包、开业大吉 / 餐厅相聚等活动奖励；摆放功能家具、扩建、升级与最高分皮肤。</li>
+              <li><b>节奏可调</b>：安静时段（可跨午夜）、动作与偷师间隔限速、自店 / 好友任务互不阻塞。</li>
+            </ul>
+            <a class="text-link" href="#restaurant">查看全部 17 项自动化 <svg viewBox="0 0 24 24"><use href="#i-arrow"/></svg></a>
+          </div>
+          <div class="scene-art scene-art-rest">
+            <div class="art-head"><span class="art-logo"><svg viewBox="0 0 24 24"><use href="#i-bowl"/></svg></span><div><b>自动巡查 · 每 5 分钟</b><small>首轮登录后约 45 秒开始</small></div><span class="art-live"><i></i>ON</span></div>
+            <div class="art-rows">
+              <div class="art-row"><span>上菜 / 结账</span><b>已处理 6 桌</b></div>
+              <div class="art-row"><span>低库存补货</span><b>虎皮青椒 +5</b></div>
+              <div class="art-row"><span>研发加速</span><b>四川泡菜 · ×1 道具</b></div>
+              <div class="art-row"><span>好友互动</span><b>蹭饭 ×3 · 清垃圾 ×8</b></div>
+              <div class="art-row"><span>分享礼包</span><b>奖励已领取</b></div>
+            </div>
+            <div class="art-foot"><span class="chip chip-green">全部成功</span><span>耗时 4.2s · 已恢复原场景</span></div>
+          </div>
+        </div>
+
+        <div class="scene-panel" data-panel="ranch" role="tabpanel" aria-labelledby="tab-ranch">
+          <div class="scene-copy">
+            <span class="tag tag-lime">RANCH</span>
+            <h3>窝棚、牧草、罐头和每日收益，按你的节奏运转。</h3>
+            <p>牧场有独立的「总开关 + 三个分组开关」：自家、好友、每日奖励分别控制，子项配置永远保留。</p>
+            <ul class="check-list">
+              <li><b>自家牧场</b>：喂食、收获、生产、清洁、抚摸、补栏、牧草购买、升级与实验室自动化。</li>
+              <li><b>好友牧场</b>：偷取、生产、清理、蚊子互动，支持单独设置开关与好友牧场黑名单。</li>
+              <li><b>每日奖励</b>：任务、图鉴、分享、每日福利与阶段奖励的自动领取。</li>
+              <li><b>细节控制</b>：普通 / 有机罐头时机（最长等待或临成熟）、库存不足回退、优先动物清单。</li>
+            </ul>
+          </div>
+          <div class="scene-art scene-art-ranch">
+            <div class="art-head"><span class="art-logo"><svg viewBox="0 0 24 24"><use href="#i-ranch"/></svg></span><div><b>牧场分组总开关</b><small>自家 / 好友 / 每日奖励</small></div><span class="art-live"><i></i>ON</span></div>
+            <div class="art-rows">
+              <div class="art-row"><span>自家牧场</span><b>喂食 · 收获 · 生产</b></div>
+              <div class="art-row"><span>罐头策略</span><b>临成熟 / 最长等待</b></div>
+              <div class="art-row"><span>好友牧场</span><b>偷取 · 清理 · 蚊子</b></div>
+              <div class="art-row"><span>每日奖励</span><b>任务 · 图鉴 · 分享</b></div>
+              <div class="art-row"><span>状态摘要</span><b>生效 12 / 12 项</b></div>
+            </div>
+            <div class="art-foot"><span class="chip chip-green">运行正常</span><span>巡查间隔可调 · 支持暂停</span></div>
+          </div>
+        </div>
+
+        <div class="scene-panel" data-panel="farm" role="tabpanel" aria-labelledby="tab-farm">
+          <div class="scene-copy">
+            <span class="tag tag-green">FARM</span>
+            <h3>从种子到图鉴，把每一块地都种明白。</h3>
+            <p>七种种植策略、灵活的施肥模式、背包种子优先与作物黑名单——想省心还是想冲收益，都能找到合适的组合。</p>
+            <ul class="check-list">
+              <li><b>种植与巡田</b>：收获、播种、浇水、除草、除虫、铲除、土地升级，支持一键务农 / 种植 / 收获 / 铲除。</li>
+              <li><b>策略可选</b>：优先种子、最高等级、最大经验 / 时、最大净利润 / 时、普通肥收益、背包种子优先等。</li>
+              <li><b>智能施肥</b>：不施肥、智能普通 + 有机催熟、仅普通 / 仅有机、仅催熟等 6 种模式。</li>
+              <li><b>好友互动</b>：拜访、偷菜、帮忙、放草放虫、密友帮收帮种，安静时段与偷菜静默时段独立配置。</li>
+            </ul>
+          </div>
+          <div class="scene-art scene-art-farm">
+            <div class="art-head"><span class="art-logo"><svg viewBox="0 0 24 24"><use href="#i-sprout"/></svg></span><div><b>今日巡田</b><small>收获 · 播种 · 智能施肥</small></div><span class="art-live"><i></i>ON</span></div>
+            <div class="art-rows">
+              <div class="art-row"><span>种植策略</span><b>最大经验 / 时</b></div>
+              <div class="art-row"><span>施肥模式</span><b>智能施肥 · 催熟</b></div>
+              <div class="art-row"><span>巡田间隔</span><b>20 – 25 秒</b></div>
+              <div class="art-row"><span>好友互动</span><b>偷菜 · 帮助 · 放草放虫</b></div>
+              <div class="art-row"><span>今日状态</span><b>自动运转中</b></div>
+            </div>
+            <div class="art-foot"><span class="chip chip-green">已生效</span><span>所有开关可在账号设置调整</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ RESTAURANT AUTOMATIONS ============ -->
+    <section class="section" id="restaurant">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="kicker">RESTAURANT AUTOMATION</div>
+          <h2>17 项餐厅自动化，默认全开。</h2>
+          <p>入口在「设置 → 账号设置 → 餐厅」或餐厅活动页。支持一键全部开启 / 关闭、巡查间隔 30–3600 秒、补货阈值 1–100%。</p>
+        </div>
+
+        <div class="auto-pills reveal">
+          <span><svg viewBox="0 0 24 24"><use href="#i-clock"/></svg>巡查间隔 300 秒</span>
+          <span><svg viewBox="0 0 24 24"><use href="#i-bowl"/></svg>余量 ≤ 20% 自动补货</span>
+          <span><svg viewBox="0 0 24 24"><use href="#i-moon"/></svg>安静时段 01:00–07:30</span>
+          <span><svg viewBox="0 0 24 24"><use href="#i-toggle"/></svg>每项可单独关闭</span>
+        </div>
+
+        <div class="auto-groups">
+          <div class="auto-group reveal">
+            <div class="auto-group-head"><span class="ag-ico ag-amber"><svg viewBox="0 0 24 24"><use href="#i-bowl"/></svg></span><div><h3>经营</h3><p>订单、研发与好友互动</p></div><span class="ag-count">8 项</span></div>
+            <div class="auto-list">
+              <div class="auto-item"><b>自动上菜 / 结账</b><span>处理在桌订单，上菜并结账</span></div>
+              <div class="auto-item"><b>自动补货</b><span>低于阈值自动补满餐槽</span></div>
+              <div class="auto-item"><b>自动研发菜谱</b><span>试配、揭示、投入并记住组合</span></div>
+              <div class="auto-item"><b>自动加速研发</b><span>研发中每轮最多用 1 个道具<em class="new">强化</em></span></div>
+              <div class="auto-item"><b>自动学艺 / 偷师</b><span>派遣学习可学菜品，自动收成</span></div>
+              <div class="auto-item"><b>自动使用外卖道具</b><span>背包有道具时自动使用</span></div>
+              <div class="auto-item"><b>自动清理社交物品</b><span>清理自己餐厅互动道具</span></div>
+              <div class="auto-item"><b>自动好友餐厅互动</b><span>进入好友餐厅蹭饭 + 帮清垃圾<em class="new">升级</em></span></div>
+            </div>
+          </div>
+
+          <div class="auto-group reveal" style="--delay:.05s">
+            <div class="auto-group-head"><span class="ag-ico ag-sky"><svg viewBox="0 0 24 24"><use href="#i-users"/></svg></span><div><h3>员工</h3><p>工资、雇佣与信任检查</p></div><span class="ag-count">3 项</span></div>
+            <div class="auto-list">
+              <div class="auto-item"><b>自动领取员工工资</b><span>可领时自动领取</span></div>
+              <div class="auto-item"><b>自动雇佣员工</b><span>有空缺且满足条件时自动雇佣</span></div>
+              <div class="auto-item"><b>自动应答信任检查</b><span>按当前收益表选最优选项，不主动发起<em class="new">新增</em></span></div>
+            </div>
+          </div>
+
+          <div class="auto-group reveal" style="--delay:.1s">
+            <div class="auto-group-head"><span class="ag-ico ag-violet"><svg viewBox="0 0 24 24"><use href="#i-gift"/></svg></span><div><h3>福利</h3><p>任务、礼包与活动奖励</p></div><span class="ag-count">4 项</span></div>
+            <div class="auto-list">
+              <div class="auto-item"><b>自动领取活动奖励</b><span>开业大吉 / 餐厅相聚 / 成长基金等</span></div>
+              <div class="auto-item"><b>自动领取餐厅任务</b><span>任务可领时自动领取</span></div>
+              <div class="auto-item"><b>自动领取每日礼包</b><span>每日免费礼包自动领取</span></div>
+              <div class="auto-item"><b>自动领取每日分享礼包</b><span>分享上报 204/3001 并领取奖励与专属商品<em class="new">新增</em></span></div>
+            </div>
+          </div>
+
+          <div class="auto-group reveal" style="--delay:.15s">
+            <div class="auto-group-head"><span class="ag-ico ag-rose"><svg viewBox="0 0 24 24"><use href="#i-brush"/></svg></span><div><h3>装修</h3><p>家具、扩建与皮肤</p></div><span class="ag-count">2 项</span></div>
+            <div class="auto-list">
+              <div class="auto-item"><b>自动推进装修</b><span>摆放功能家具、扩建、家具升级（预览校验）</span></div>
+              <div class="auto-item"><b>自动装备家具皮肤</b><span>自动换上更高评分皮肤</span></div>
+            </div>
+            <div class="auto-note"><svg viewBox="0 0 24 24"><use href="#i-shield"/></svg><span>为不乱操作、不烧资源：学艺台驱逐访客与自动购买食材暂不自动化；规则与限制在文档中写得很清楚。</span></div>
+          </div>
+        </div>
+
+        <div class="rest-banner reveal">
+          <div>
+            <span class="tag tag-green">SMART CONTROL</span>
+            <h3>该做的默认都开着，不该动的绝不动。</h3>
+            <p>安静时段里默认暂停全部餐厅动作；如果勾选“继续照看自家餐厅”，只处理订单、补货、领奖等不耗资源项目。动作间隔默认 0 秒，账号多或网络繁忙时可设 2–5 秒。</p>
+          </div>
+          <div class="rest-banner-art" aria-hidden="true">
+            <div class="rb-line"><span>安静时段</span><b>01:00 – 07:30</b></div>
+            <div class="rb-line"><span>好友互动</span><b class="warm">安静期跳过</b></div>
+            <div class="rb-line"><span>自家订单</span><b class="green">继续处理</b></div>
+            <div class="rb-line"><span>动作间隔</span><b>可调 0–60s</b></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ EXPERIENCE / UI ============ -->
+    <section class="section section-soft" id="experience">
+      <div class="container split">
+        <div class="split-copy reveal">
+          <div class="kicker">DESIGNED TO BE OPENED</div>
+          <h2>界面，是每天愿意打开的那种。</h2>
+          <p>全站统一暖白液态玻璃风格；餐厅 7 个页面 + 活动 / 插件页 + 建店引导全部主题化，不是只给概览换了张皮。</p>
+          <div class="exp-list">
+            <div class="exp-item"><span class="exp-ico"><svg viewBox="0 0 24 24"><use href="#i-sparkles"/></svg></span><div><b>统一的视觉语言</b><p>20px 圆角暖色渐变卡片、胶囊按钮、圆点状态徽章与渐变进度条，深浅色模式都协调。</p></div></div>
+            <div class="exp-item"><span class="exp-ico"><svg viewBox="0 0 24 24"><use href="#i-phone"/></svg></span><div><b>手机也认真适配</b><p>侧栏收成底部导航，详情弹窗不溢出；390px 屏幕下餐厅、菜谱、商城、活动页面零横向滚动。</p></div></div>
+            <div class="exp-item"><span class="exp-ico"><svg viewBox="0 0 24 24"><use href="#i-layers"/></svg></span><div><b>状态一眼看懂</b><p>餐槽区分未解锁 / 空闲 / 低库存 / 正常；任务与活动有“待领 / 可领”徽章；可操作的统计块用暖色强调。</p></div></div>
+          </div>
+        </div>
+        <div class="phone-wrap reveal" style="--delay:.1s">
+          <div class="phone">
+            <div class="phone-notch"></div>
+            <div class="phone-screen">
+              <div class="ph-top"><span class="ph-avatar">112</span><div><b>112</b><small><i></i>QQ · 运行中</small></div><span class="ph-menu">···</span></div>
+              <div class="ph-cur"><span><small>美食金币</small><b>12.8K</b></span><span><small>点券</small><b>320</b></span><span><small>金币</small><b>1.2M</b></span></div>
+              <div class="ph-card">
+                <div class="ph-card-head"><b>餐槽与经营</b><em>一键补货</em></div>
+                <div class="ph-dish"><span class="ph-dish-ico"><svg viewBox="0 0 24 24"><use href="#i-bowl"/></svg></span><div><b>虎皮青椒</b><small>余量 3/8</small><div class="bar"><i style="width:38%"></i></div></div><span class="chip chip-amber">低库存</span></div>
+                <div class="ph-dish"><span class="ph-dish-ico"><svg viewBox="0 0 24 24"><use href="#i-bowl"/></svg></span><div><b>四川泡菜</b><small>余量 12/16</small><div class="bar"><i style="width:75%"></i></div></div><span class="chip chip-green">售卖中</span></div>
+              </div>
+              <div class="ph-card">
+                <div class="ph-card-head"><b>任务与活动</b><em>全部领取</em></div>
+                <div class="ph-row"><span class="task-ico t-green">✓</span><span>餐厅任务</span><span class="chip chip-green">待领 2</span></div>
+                <div class="ph-row"><span class="task-ico t-blue">✦</span><span>餐厅活动奖励</span><span class="chip chip-blue">可领 3</span></div>
+                <div class="ph-row"><span class="task-ico t-amber">◆</span><span>每日分享礼包</span><span class="chip chip-muted">已完成</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="phone-glow" aria-hidden="true"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ QUICKSTART ============ -->
+    <section class="section" id="quickstart">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="kicker">QUICK START</div>
+          <h2>三分钟，把控制台跑起来。</h2>
+          <p>选择你习惯的方式。启动后打开 <code>http://localhost:3007</code>，首次登录后请立即修改管理员密码。</p>
+        </div>
+
+        <div class="deploy-wrap reveal">
+          <div class="deploy-main">
+            <div class="deploy-tabs" role="tablist" aria-label="部署方式">
+              <button class="deploy-tab active" type="button" role="tab" aria-selected="true" data-deploy="source">源码运行</button>
+              <button class="deploy-tab" type="button" role="tab" aria-selected="false" data-deploy="linux">Linux 一键脚本</button>
+              <button class="deploy-tab" type="button" role="tab" aria-selected="false" data-deploy="docker">Docker Compose</button>
+            </div>
+
+            <div class="deploy-panel active" data-deploy-panel="source">
+              <div class="code-block">
+                <div class="code-head"><span>Windows / macOS · 需要 Node.js 20.19+</span><button class="copy-btn" type="button" data-copy="source-code"><svg viewBox="0 0 24 24"><use href="#i-copy"/></svg><span>复制</span></button></div>
+                <pre><code id="source-code"><span class="c-prompt">$</span> git clone https://github.com/asfas31/qq-farm-bot.git
+<span class="c-prompt">$</span> cd qq-farm-bot
+<span class="c-prompt">$</span> pnpm install
+<span class="c-prompt">$</span> pnpm dev</code></pre>
+              </div>
+              <p class="code-note">会自动先构建前端再启动后端，默认监听 <code>3007</code> 端口。</p>
+            </div>
+
+            <div class="deploy-panel" data-deploy-panel="linux">
+              <div class="code-block">
+                <div class="code-head"><span>Linux 服务器长期挂机</span><button class="copy-btn" type="button" data-copy="linux-code"><svg viewBox="0 0 24 24"><use href="#i-copy"/></svg><span>复制</span></button></div>
+                <pre><code id="linux-code"><span class="c-prompt">$</span> git clone https://github.com/asfas31/qq-farm-bot.git
+<span class="c-prompt">$</span> cd qq-farm-bot
+<span class="c-prompt">$</span> corepack enable
+<span class="c-prompt">$</span> bash start.sh      <span class="c-comment"># 安装、构建并启动</span>
+<span class="c-prompt">$</span> bash status.sh     <span class="c-comment"># 查看运行状态</span></code></pre>
+              </div>
+              <p class="code-note">脚本会复用已有发布包；支持 <code>bash update.sh all</code> 在线更新与 <code>bash rollback.sh</code> 回滚。</p>
+            </div>
+
+            <div class="deploy-panel" data-deploy-panel="docker">
+              <div class="code-block">
+                <div class="code-head"><span>NAS / 服务器 · 双服务 Compose</span><button class="copy-btn" type="button" data-copy="docker-code"><svg viewBox="0 0 24 24"><use href="#i-copy"/></svg><span>复制</span></button></div>
+                <pre><code id="docker-code"><span class="c-prompt">$</span> git clone https://github.com/asfas31/qq-farm-bot.git
+<span class="c-prompt">$</span> cd qq-farm-bot
+<span class="c-prompt">$</span> docker compose build
+<span class="c-prompt">$</span> docker compose up -d --no-build --pull never</code></pre>
+              </div>
+              <p class="code-note">数据保存在命名卷中，升级前请备份；不要执行 <code>docker compose down -v</code>。</p>
+            </div>
+          </div>
+
+          <aside class="deploy-side">
+            <h3>启动之后</h3>
+            <ol class="step-list">
+              <li><span>1</span><div><b>登录并改密</b><p>默认管理员 <code>admin</code> / <code>admin</code>，第一时间修改密码。</p></div></li>
+              <li><span>2</span><div><b>添加账号</b><p>Code、微信扫码或 QQ 扫码；QQ 扫码需先部署 <code>qq-miniapp-auth</code>。</p></div></li>
+              <li><span>3</span><div><b>按需调开关</b><p>餐厅 17 项默认全开；可在账号设置顶部用总开关一键暂停。</p></div></li>
+              <li><span>4</span><div><b>启动，看它自己干活</b><p>概览页实时状态与日志，手机也能管。</p></div></li>
+            </ol>
+            <div class="deploy-tip"><svg viewBox="0 0 24 24"><use href="#i-shield"/></svg><span>公网部署务必改密并加访问保护，不要把管理端口裸奔到公网。</span></div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ CHANGELOG ============ -->
+    <section class="section section-soft" id="changelog">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="kicker">CHANGELOG</div>
+          <h2>一直在更新，也一直在变好。</h2>
+          <p>吸收同源上游的优点，把稳定与体验放在前面。完整更新记录见 GitHub README。</p>
+        </div>
+        <div class="timeline">
+          <article class="timeline-item reveal">
+            <div class="tl-date">2026-12-30</div>
+            <div class="tl-card">
+              <span class="tl-dot"></span>
+              <h3>账号设置总开关 + 一键同步所有账号</h3>
+              <p>新增「全部自动化总开关」：关闭时暂停全部自动化并暂存原开关，打开自动恢复；「一键保存到所有账号」升级为同步全部自动化开关与账号设置，并逐账号回读校验。餐厅页面读取增加优先通道，不再被后台好友任务队列拖慢。</p>
+              <div class="tl-tags"><span>总开关</span><span>批量同步</span><span>体验修复</span></div>
+            </div>
+          </article>
+          <article class="timeline-item reveal" style="--delay:.05s">
+            <div class="tl-date">2026-12-29</div>
+            <div class="tl-card">
+              <span class="tl-dot"></span>
+              <h3>餐厅 17 项自动化 + 全页 UI 统一美化</h3>
+              <p>新增自动加速研发、自动应答信任检查、每日分享礼包；吸收上游 <code>VisitService.EnterScene / LeaveScene</code> 进入好友餐厅方案，自动好友互动恢复自动蹭饭；新增安静时段与动作 / 偷师间隔限速；餐厅所有页面统一暖色渐变主题。</p>
+              <div class="tl-tags"><span>17 项自动化</span><span>自动蹭饭</span><span>安静时段</span><span>UI 美化</span></div>
+            </div>
+          </article>
+          <article class="timeline-item reveal" style="--delay:.1s">
+            <div class="tl-date">2026-12-28</div>
+            <div class="tl-card">
+              <span class="tl-dot"></span>
+              <h3>餐厅工作空间、多用户与安全体系</h3>
+              <p>移植完整餐厅经营工作空间与三个餐厅活动插件；上线卡密注册与账号隔离、安全管理 / 免费领取、掉线二维码守护与 QQ 机器人消息通知；移动端交互优化。</p>
+              <div class="tl-tags"><span>餐厅工作空间</span><span>多用户卡密</span><span>通知</span><span>掉线守护</span></div>
+            </div>
+          </article>
+          <article class="timeline-item reveal" style="--delay:.15s">
+            <div class="tl-date">2026-12-27</div>
+            <div class="tl-card">
+              <span class="tl-dot"></span>
+              <h3>合并上游与客户端版本对齐</h3>
+              <p>同步新玩法、商城与活动；QQ / 微信双端客户端对齐；保留会话宿主与 NAS 双服务部署能力，更新后端不掉线。</p>
+              <div class="tl-tags"><span>上游合并</span><span>会话宿主</span></div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ SECURITY ============ -->
+    <section class="section" id="security">
+      <div class="container">
+        <div class="section-head reveal">
+          <div class="kicker">SELF-HOSTED &amp; TRANSPARENT</div>
+          <h2>数据留在自己手里，规则摊开来讲。</h2>
+        </div>
+        <div class="security-grid">
+          <div class="sec-card reveal"><div class="f-icon f-green"><svg viewBox="0 0 24 24"><use href="#i-shield"/></svg></div><h3>本地数据</h3><p>管理员凭据、游戏账号、卡密、自动化配置与日志全部存放在你的数据目录或 Docker 数据卷中。</p></div>
+          <div class="sec-card reveal" style="--delay:.05s"><div class="f-icon f-sky"><svg viewBox="0 0 24 24"><use href="#i-users"/></svg></div><h3>账号隔离</h3><p>普通用户只能看到并操作归属自己的账号；管理员可查看全部，通知渠道也可按个人独立配置。</p></div>
+          <div class="sec-card reveal" style="--delay:.1s"><div class="f-icon f-amber"><svg viewBox="0 0 24 24"><use href="#i-bell"/></svg></div><h3>安全审计</h3><p>IP 封禁 / 解封、登录与注册安全日志、卡密操作留痕、密码强度提示。</p></div>
+          <div class="sec-card reveal" style="--delay:.15s"><div class="f-icon f-violet"><svg viewBox="0 0 24 24"><use href="#i-github"/></svg></div><h3>开源透明</h3><p>源码公开可审查，持续更新；更新前请备份数据目录，遇到问题可随时回滚。</p></div>
+        </div>
+        <div class="disclaimer reveal">
+          <svg viewBox="0 0 24 24"><use href="#i-shield"/></svg>
+          <p><b>使用须知：</b>本项目仅供学习与研究用途，不得用于商业运营或破坏游戏公平性。使用自动化工具可能违反游戏服务条款，账号限制、数据丢失等风险由使用者自行承担；请在了解风险的前提下自行部署与使用。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ FAQ ============ -->
+    <section class="section section-soft" id="faq">
+      <div class="container narrow">
+        <div class="section-head reveal">
+          <div class="kicker">FAQ</div>
+          <h2>常见问题</h2>
+        </div>
+        <div class="faq-list reveal">
+          <details open>
+            <summary>餐厅自动化在哪里开？默认开了吗？</summary>
+            <p>在「设置 → 账号设置 → 餐厅」或餐厅活动页。17 项默认全部开启，可一键全关或单独关闭；还能调巡查间隔（默认 300 秒）、补货阈值（默认 20%）、安静时段与动作 / 偷师间隔。都保存在该账号的自动化配置里。</p>
+          </details>
+          <details>
+            <summary>自动蹭饭和帮清垃圾怎么实现的？</summary>
+            <p>自动好友互动通过 visitpb.VisitService.EnterScene / LeaveScene 临时进入好友餐厅（global_scene_id=3, reason=2），在场景内完成 moochDish 蹭饭，并读取访客视图中的垃圾 ID 后执行 cleanTrash，最后离开好友餐厅。每轮各最多处理 12 次，单个好友失败冷却 30 分钟，非双向好友冷却 6 小时。</p>
+          </details>
+          <details>
+            <summary>关闭总开关会丢失我原来的开关设置吗？</summary>
+            <p>不会。关闭时会把当前所有开关深拷贝暂存到该账号的配置快照里，并把开关置为关闭；重新打开总开关后会从快照恢复，不会重置成“默认全开”。总开关关闭期间，模块卡片和配置按钮会禁用，避免改乱。</p>
+          </details>
+          <details>
+            <summary>“一键保存到所有账号”会同步哪些内容？</summary>
+            <p>会同步当前账号的全部自动化开关（种植、好友、神秘商人、稀有商店、活动、牧场、餐厅 17 项与总开关等）、巡查间隔和种植 / 施肥等设置；每个账号保存后都会回读校验。各账号专属的好友名单、黑名单等 GID 数据会保留，不会被覆盖。</p>
+          </details>
+          <details>
+            <summary>为什么有些功能没有做成自动化？</summary>
+            <p>原则是“能安全做的先做，无法确认或可能误操作的不要”。学艺台访客驱逐 / 公开会踢掉好友学徒，保护期与学费规则未确认；食材不足自动购买没有可用的购买协议接口，所以暂不自动化，避免误操作或浪费资源。</p>
+          </details>
+          <details>
+            <summary>更新或重启服务会让账号掉线吗？</summary>
+            <p>部署方式支持会话宿主时，更新后端与切换前端不会更换 Code，在线账号可保持连接；只更新前端刷新页面即可。完整重启服务会断开 QQ 账号，需要重新扫码登录，微信账号会自动重连。升级前建议备份整个数据目录。</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ CTA ============ -->
+    <section class="cta-section">
+      <div class="container">
+        <div class="cta-card reveal">
+          <div class="orb orb-cta" aria-hidden="true"></div>
+          <div class="kicker kicker-light">READY WHEN YOU ARE</div>
+          <h2>今天就让餐厅<br>自己运转起来。</h2>
+          <p>开源、可自托管、持续更新。你只需要准备好账号，剩下的交给 QQ Farm Bot。</p>
+          <div class="cta-actions">
+            <a class="btn btn-primary btn-lg" href="https://github.com/asfas31/qq-farm-bot" target="_blank" rel="noopener"><svg viewBox="0 0 24 24"><use href="#i-github"/></svg> 前往 GitHub</a>
+            <a class="btn btn-glass btn-lg" href="#quickstart">回到快速开始</a>
+          </div>
+          <div class="cta-meta"><span>文档齐全</span><i>·</i><span>测试通过</span><i>·</i><span>欢迎 Star</span></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-grid">
+      <div class="footer-brand">
+        <a class="brand" href="#top">
+          <span class="brand-mark"><svg viewBox="0 0 24 24"><use href="#i-sprout"/></svg></span>
+          <span class="brand-text"><strong>QQ Farm Bot</strong><small>农场 · 牧场 · 餐厅全自动控制台</small></span>
+        </a>
+        <p>把重复交给脚本，把收获留给自己。一个开源、可自托管的多账号游戏自动化控制台。</p>
+        <a class="footer-gh" href="https://github.com/asfas31/qq-farm-bot" target="_blank" rel="noopener"><svg viewBox="0 0 24 24"><use href="#i-github"/></svg> github.com/asfas31/qq-farm-bot</a>
+      </div>
+      <div class="footer-col">
+        <h4>了解</h4>
+        <a href="#features">核心能力</a>
+        <a href="#scenes">三大场景</a>
+        <a href="#restaurant">餐厅自动化</a>
+        <a href="#experience">界面设计</a>
+        <a href="#changelog">更新动态</a>
+      </div>
+      <div class="footer-col">
+        <h4>开始</h4>
+        <a href="#quickstart">快速开始</a>
+        <a href="https://github.com/asfas31/qq-farm-bot" target="_blank" rel="noopener">GitHub 仓库</a>
+        <a href="https://github.com/asfas31/qq-farm-bot#readme" target="_blank" rel="noopener">README 文档</a>
+        <a href="https://github.com/asfas31/qq-farm-bot/tree/main/docs" target="_blank" rel="noopener">项目文档</a>
+        <a href="#faq">常见问题</a>
+      </div>
+      <div class="footer-col">
+        <h4>致谢上游</h4>
+        <a href="https://github.com/muyuewang/qq-farm-bot-404" target="_blank" rel="noopener">muyuewang/qq-farm-bot-404</a>
+        <a href="https://github.com/liyangpengs/qq-farm-bot" target="_blank" rel="noopener">liyangpengs/qq-farm-bot</a>
+        <a href="https://github.com/602832789/qq-farm-bot" target="_blank" rel="noopener">602832789/qq-farm-bot</a>
+        <a href="https://github.com/afishonly/farm-plugins" target="_blank" rel="noopener">afishonly/farm-plugins</a>
+      </div>
+    </div>
+    <div class="container footer-bottom">
+      <span>© 2026 QQ Farm Bot · 仅供学习与研究使用</span>
+      <span>Built with Vue 3 · Node.js · TypeScript</span>
+    </div>
+  </footer>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

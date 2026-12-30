@@ -125,6 +125,7 @@ function isUnlocked(): boolean {
 }
 
 function inScene(run: (sceneRestaurant: any) => Promise<any>): Promise<any> {
+    // priority: 面板手动读取/操作优先于后台自动化队列；若已在自动化任务内调用则仍按重入直接执行。
     return runExclusiveAutomationTask('restaurant.scene', async () => {
         if (!isUnlocked()) throw Object.assign(new Error('餐厅尚未解锁'), { code: 'RESTAURANT_LOCKED' });
         const previous = network.getUserState().globalSceneId || 1;
@@ -159,7 +160,7 @@ function inScene(run: (sceneRestaurant: any) => Promise<any>): Promise<any> {
                 }
             }
         }
-    });
+    }, { priority: true });
 }
 
 module.exports = { rpc, rpcActivity, inScene, isUnlocked, withFriendRestaurant };

@@ -95,6 +95,28 @@ test('automation lock 在两个任务之间保留最小间隔', async () => {
     assert.ok(started[1] - started[0] >= MIN_TASK_GAP_MS - 5, `gap too short: ${started[1] - started[0]}ms`);
 });
 
+test('priority 任务可越过排队的后台任务先执行（餐厅页面不被好友巡队阻塞）', async () => {
+    const events = [];
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    let markStarted;
+    const started = new Promise(resolve => { markStarted = resolve; });
+    const blocker = runExclusiveAutomationTask('running-automation', async () => {
+        events.push('live-start');
+        markStarted();
+        await gate;
+        events.push('live-end');
+    });
+    await started;
+    const normalA = runExclusiveAutomationTask('queued-friend-a', () => { events.push('normal-a'); }, { skipGap: true });
+    const normalB = runExclusiveAutomationTask('queued-friend-b', () => { events.push('normal-b'); }, { skipGap: true });
+    const priority = runExclusiveAutomationTask('restaurant-page', () => { events.push('priority'); return 'page-ok'; }, { priority: true });
+    release();
+    assert.equal(await priority, 'page-ok');
+    await Promise.all([blocker, normalA, normalB]);
+    assert.deepEqual(events, ['live-start', 'live-end', 'priority', 'normal-a', 'normal-b']);
+});
+
 test('交互式只读任务跳过节流空隙，且排队/执行状态可被非阻塞检测', async () => {
     let release;
     const gate = new Promise(resolve => { release = resolve; });

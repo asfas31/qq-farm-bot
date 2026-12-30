@@ -208,6 +208,12 @@ onBeforeUnmount(() => clearInterval(countdown))
             {{ mode === 'login' ? '登录后管理农场账号与自动化任务' : '使用卡密注册新账号' }}
           </p>
         </div>
+        <a href="/website/index.html" target="_blank" rel="noopener" class="login-site-link">
+          <span class="i-carbon-sprout text-sm" aria-hidden="true" />
+          查看项目官网
+          <span class="text-[0.6875rem] font-normal opacity-75">农场 · 牧场 · 餐厅全自动</span>
+          <span aria-hidden="true">↗</span>
+        </a>
       </header>
 
       <!-- 免费领取卡密活动（管理员在「安全管理 → 免费领取活动」开启后显示） -->
@@ -376,9 +382,14 @@ onBeforeUnmount(() => clearInterval(countdown))
         </form>
       </section>
 
-      <p class="text-center text-xs text-[var(--text-3)]">
-        登录凭证只保存在本机浏览器
-      </p>
+      <div class="flex flex-col items-center gap-2 text-center text-xs text-[var(--text-3)]">
+        <p>登录凭证只保存在本机浏览器</p>
+        <p class="flex flex-wrap items-center justify-center gap-2">
+          <a href="/website/index.html" target="_blank" rel="noopener" class="login-foot-link">项目官网</a>
+          <span aria-hidden="true">·</span>
+          <a href="https://github.com/asfas31/qq-farm-bot" target="_blank" rel="noopener" class="login-foot-link">GitHub 源码</a>
+        </p>
+      </div>
     </div>
   </div>
 </template>
@@ -395,6 +406,35 @@ onBeforeUnmount(() => clearInterval(countdown))
   pointer-events: none;
   background:
     radial-gradient(60rem 32rem at 50% -12%, color-mix(in srgb, var(--theme-primary) 16%, transparent), transparent 70%);
+}
+
+.login-site-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--theme-primary) 26%, transparent);
+  background: color-mix(in srgb, var(--theme-primary) 8%, transparent);
+  color: var(--theme-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.login-site-link:hover {
+  background: color-mix(in srgb, var(--theme-primary) 14%, transparent);
+  border-color: color-mix(in srgb, var(--theme-primary) 45%, transparent);
+  transform: translateY(-1px);
+}
+
+.login-foot-link {
+  transition: color 140ms ease;
+}
+
+.login-foot-link:hover {
+  color: var(--theme-primary);
 }
 
 .free-gift-icon {

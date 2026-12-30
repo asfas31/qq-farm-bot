@@ -167,6 +167,9 @@ export interface AutomationConfig extends RanchAutomationConfig {
   restaurant_quiet_continue_own?: boolean;
   restaurant_action_delay_seconds?: number;
   restaurant_study_delay_seconds?: number;
+  /** 账号自动化全局总开关与关闭前暂存的开关快照（JSON 字符串） */
+  automation_master_enabled?: boolean;
+  automation_master_backup?: string;
 }
 
 export interface IntervalConfig {

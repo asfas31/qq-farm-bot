@@ -160,6 +160,9 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         /** 动作间隔（秒）：自家动作 0–60，偷师/好友互动 0–300，用于减轻连续 RPC 压力 */
         restaurant_action_delay_seconds: 0,
         restaurant_study_delay_seconds: 0,
+        /** 账号自动化全局总开关：关闭时前端会把全部开关置为 false 并暂存原配置到 backup，重新打开时恢复 */
+        automation_master_enabled: true,
+        automation_master_backup: '',
     },
     plantingStrategy: 'max_exp',
     prioritize2x2Crops: false,
@@ -562,6 +565,10 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = DEFAUL
             } else if (k === 'restaurant_quiet_start' || k === 'restaurant_quiet_end') {
                 const text = String(v ?? '').trim();
                 (cfg.automation as any)[k] = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(text) ? text : (k === 'restaurant_quiet_start' ? '01:00' : '07:30');
+            } else if (k === 'automation_master_enabled') {
+                cfg.automation.automation_master_enabled = v !== false;
+            } else if (k === 'automation_master_backup') {
+                cfg.automation.automation_master_backup = typeof v === 'string' ? v.slice(0, 50000) : '';
             } else if (k.startsWith('restaurant_')) {
                 (cfg.automation as any)[k] = !!v;
             } else {

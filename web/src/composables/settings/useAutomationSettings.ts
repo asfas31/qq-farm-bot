@@ -155,6 +155,8 @@ const defaultAutomation = {
   restaurant_quiet_continue_own: true,
   restaurant_action_delay_seconds: 0,
   restaurant_study_delay_seconds: 0,
+  automation_master_enabled: true,
+  automation_master_backup: '',
   ...RANCH_AUTOMATION_DEFAULTS,
 }
 

@@ -21,22 +21,12 @@ const rootKeys = [
   'stealMatureDelayMinutes',
 ]
 
-const automationKeys = [
-  'farm', 'farm_push', 'farm_illustrated', 'sell',
-  'land_upgrade', 'fertilizer_gift', 'open_companion_gift', 'fertilizer_buy_organic', 'fertilizer_buy_normal',
-  'fertilizer', 'fertilizer_multi_season', 'fertilizer_land_types', 'fertilizer_smart_seconds',
-  'friend_steal',
-  'ranch_enabled', 'ranch_own_enabled', 'ranch_friend_enabled', 'ranch_reward_enabled',
-  'ranch_harvest', 'ranch_produce', 'ranch_buy', 'ranch_activate_shed', 'ranch_upgrade',
-  'ranch_sell', 'ranch_market_organic', 'ranch_market_organic_poop', 'ranch_market_organic_pinecone', 'ranch_market_discount_pinecone',
-  'ranch_grass', 'ranch_grass_buy', 'ranch_grass_threshold_percent', 'ranch_fill_cans',
-  'ranch_feed_normal', 'ranch_feed_normal_stage', 'ranch_feed_organic', 'ranch_feed_organic_stage',
-  'ranch_clean', 'ranch_stroke', 'ranch_lab_auto', 'ranch_decor_place', 'ranch_decor_gift', 'ranch_open_shiny_gift', 'ranch_friend_steal', 'ranch_friend_produce',
-  'ranch_friend_clean', 'ranch_friend_mosquito', 'ranch_task', 'ranch_illustrated',
-  'ranch_share', 'ranch_daily_benefit', 'ranch_check_minutes', 'ranch_strategy',
-  'ranch_bag_fallback', 'ranch_giant_book_fallback', 'ranch_coop_animal', 'ranch_shed_animal',
-  'ranch_coop_cub_priority', 'ranch_shed_cub_priority',
-]
+// 这些是各账号专属的好友/玩家列表，批量保存时必须保留目标账号自己的数据，不能被源账号覆盖。
+const automationExcludedKeys = new Set([
+  'close_friend_auto_gids',
+  'travel_auto_accept_uids',
+  'qixi_friend_priority',
+])
 
 function cloneValue(value) {
   if (Array.isArray(value))
@@ -55,6 +45,16 @@ function pick(source, keys) {
   for (const key of keys) {
     if (Object.hasOwn(source || {}, key) && source[key] !== undefined)
       result[key] = cloneValue(source[key])
+  }
+  return result
+}
+
+function pickAutomation(source) {
+  const result = {}
+  for (const [key, value] of Object.entries(source || {})) {
+    if (automationExcludedKeys.has(key) || value === undefined)
+      continue
+    result[key] = cloneValue(value)
   }
   return result
 }
@@ -115,7 +115,11 @@ function assertApiSettingsResponse(response, stage) {
   return response.data.data
 }
 
-/** 只复制种植收获、土地施肥、偷菜和牧场设置，并核对目标账号保存结果。 */
+/**
+ * 把当前账号的全部自动化开关（种植/好友/偷菜/神秘商人/稀有商店/活动/牧场/餐厅/总开关等）与
+ * 种植施肥等账号设置保存到目标账号，并逐个回读核对保存结果；
+ * 各账号专属的好友/玩家 GID 列表与未包含的全局设置保持目标账号原值。
+ */
 export async function saveBulkAccountSettings(api, accountId, sourceConfig) {
   const requestConfig = { headers: { 'x-account-id': accountId } }
   assertApiSettingsResponse(
@@ -123,10 +127,9 @@ export async function saveBulkAccountSettings(api, accountId, sourceConfig) {
     '读取目标账号配置',
   )
   const payload = pick(sourceConfig, rootKeys)
-  const intervals = pick(sourceConfig.intervals, ['farmMin', 'farmMax'])
-  if (Object.keys(intervals).length)
-    payload.intervals = intervals
-  payload.automation = pick(sourceConfig.automation, automationKeys)
+  if (sourceConfig?.intervals && typeof sourceConfig.intervals === 'object')
+    payload.intervals = cloneValue(sourceConfig.intervals)
+  payload.automation = pickAutomation(sourceConfig?.automation)
 
   const saveResponse = await api.post('/api/settings/save', payload, requestConfig)
   const saveData = saveResponse?.data

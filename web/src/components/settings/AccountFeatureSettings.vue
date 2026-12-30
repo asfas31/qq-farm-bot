@@ -160,6 +160,51 @@ function setAllRestaurant(enabled: boolean) {
   emit('save', 'restaurant', true)
 }
 
+/** 账号自动化全局总开关：关闭时把全部开关置 false 并把原开关快照存进 automation_master_backup；重新打开时恢复。 */
+const masterAutomationEnabled = computed(() => automation.value?.automation?.automation_master_enabled !== false)
+function setMasterAutomation(enabled: boolean) {
+  const cfg: any = automation.value?.automation
+  if (!cfg)
+    return
+  if (enabled) {
+    const raw = cfg.automation_master_backup
+    if (typeof raw === 'string' && raw) {
+      try {
+        const snap = JSON.parse(raw)
+        if (snap && typeof snap === 'object' && !Array.isArray(snap)) {
+          for (const [key, value] of Object.entries(snap)) {
+            if (key === 'automation_master_enabled' || key === 'automation_master_backup')
+              continue
+            cfg[key] = value
+          }
+        }
+      }
+      catch {}
+    }
+    cfg.automation_master_enabled = true
+    cfg.automation_master_backup = ''
+  }
+  else {
+    const snap: Record<string, any> = {}
+    for (const [key, value] of Object.entries(cfg)) {
+      if (key === 'automation_master_enabled' || key === 'automation_master_backup')
+        continue
+      snap[key] = value && typeof value === 'object' ? JSON.parse(JSON.stringify(value)) : value
+    }
+    cfg.automation_master_backup = JSON.stringify(snap)
+    for (const key of Object.keys(cfg)) {
+      if (key === 'automation_master_enabled' || key === 'automation_master_backup')
+        continue
+      if (typeof cfg[key] === 'boolean')
+        cfg[key] = false
+    }
+    if (typeof cfg.fertilizer === 'string')
+      cfg.fertilizer = 'none'
+    cfg.automation_master_enabled = false
+  }
+  emit('save', 'planting', true)
+}
+
 
 const activeInfo = computed(() => activeModule.value ? moduleInfo[activeModule.value] : null)
 
@@ -331,6 +376,9 @@ function moduleEnabled(key: ModuleKey) {
 }
 
 function setModuleEnabled(key: ModuleKey, enabled: boolean) {
+  // 总开关关闭时全部模块已暂停，需先重新打开总开关恢复后再单独调整。
+  if (!masterAutomationEnabled.value)
+    return
   if (key === 'planting') {
     automation.value.automation.farm = enabled
   }
@@ -534,6 +582,8 @@ function finish() {
   activeModule.value = null
 }
 function openModule(key: ModuleKey) {
+  if (!masterAutomationEnabled.value)
+    return
   // 老账号配置里可能没有牧草阈值字段，补默认值避免输入框空白、保存时被后端校验拒绝。
   // 模板编辑的是 automation model 本身，editSnapshot 仅用于取消回滚，因此补在 model 上。
   if (key === 'ranch' && typeof automation.value.automation?.ranch_grass_threshold_percent !== 'number')
@@ -592,6 +642,31 @@ watch(() => props.currentAccountId, loadQixiFriends)
         <span>{{ currentAccountName ? `正在配置：${currentAccountName}` : '请先在账号管理中选择账号' }}</span>
       </div>
 
+      <section
+        class="flex flex-wrap items-center justify-between gap-3 border rounded-lg px-4 py-3"
+        :class="masterAutomationEnabled
+          ? 'border-emerald-200 bg-emerald-50/70 dark:border-emerald-900/40 dark:bg-emerald-950/20'
+          : 'border-amber-200 bg-amber-50/80 dark:border-amber-900/40 dark:bg-amber-950/20'"
+      >
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 text-sm font-medium" :class="masterAutomationEnabled ? 'text-emerald-800 dark:text-emerald-200' : 'text-amber-800 dark:text-amber-200'">
+            <span class="i-carbon-power text-base" />
+            全部自动化总开关
+          </div>
+          <p class="mt-1 text-xs leading-5" :class="masterAutomationEnabled ? 'text-emerald-700/80 dark:text-emerald-300/80' : 'text-amber-700 dark:text-amber-300'">
+            {{ masterAutomationEnabled
+              ? '已开启：各模块按各自开关执行；关闭总开关会暂停全部自动化并暂存当前所有开关，重新打开自动恢复。'
+              : '已关闭：全部自动化已暂停，原有开关设置已暂存；重新打开总开关即可恢复。' }}
+          </p>
+        </div>
+        <BaseSwitch
+          :model-value="masterAutomationEnabled"
+          :disabled="saving"
+          aria-label="全部自动化总开关"
+          @update:model-value="setMasterAutomation(!!$event)"
+        />
+      </section>
+
       <div class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
         <article
           v-for="([key, info]) in visibleModules"
@@ -612,7 +687,7 @@ watch(() => props.currentAccountId, loadQixiFriends)
             <BaseSwitch
               :aria-label="`${info.title}自动化`"
               :model-value="moduleEnabled(key as ModuleKey)"
-              :disabled="saving"
+              :disabled="saving || !masterAutomationEnabled"
               @update:model-value="setModuleEnabled(key as ModuleKey, !!$event)"
             />
           </div>
@@ -632,7 +707,7 @@ watch(() => props.currentAccountId, loadQixiFriends)
               <span class="h-2 w-2 rounded-full" :class="moduleEnabled(key as ModuleKey) ? 'bg-green-500' : 'bg-gray-300 dark:bg-gray-600'" />
               {{ moduleStateLabel(key as ModuleKey) }}
             </span>
-            <BaseButton variant="secondary" size="sm" @click="openModule(key as ModuleKey)">
+            <BaseButton variant="secondary" size="sm" :disabled="!masterAutomationEnabled" @click="openModule(key as ModuleKey)">
               配置
             </BaseButton>
           </div>

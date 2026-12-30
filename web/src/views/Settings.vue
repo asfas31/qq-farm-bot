@@ -239,7 +239,7 @@ async function saveSettingsToAllAccounts() {
         failed.push(`${accountName}：${error.message || '处理失败'}`)
       }
     }
-    const summary = `批量保存完成：配置核验成功 ${succeeded}/${accounts.value.length} 个账号，其中运行中待确认 ${pending} 个、停止状态下次启动生效 ${stopped} 个；已保留各账号好友自动化及未包含在本次范围内的设置${notices.length ? `；提示：${notices.join('；')}` : ''}${failed.length ? `；失败：${failed.join('；')}` : ''}`
+    const summary = `批量保存完成：配置核验成功 ${succeeded}/${accounts.value.length} 个账号，其中运行中待确认 ${pending} 个、停止状态下次启动生效 ${stopped} 个；已同步全部自动化开关（含餐厅/好友/活动/牧场/总开关等）与种植施肥等账号设置，保留各账号专属好友名单、黑名单等数据${notices.length ? `；提示：${notices.join('；')}` : ''}${failed.length ? `；失败：${failed.join('；')}` : ''}`
     showAlert(summary, failed.length ? 'danger' : 'primary')
   }
   finally {
@@ -351,7 +351,10 @@ onMounted(async () => {
           :fertilizer-options="fertilizerOptions"
           @save="saveCurrentAccountSettings"
         />
-        <div v-if="activeTab === 'account-config'" class="mt-4 flex justify-end">
+        <div v-if="activeTab === 'account-config'" class="mt-4 flex flex-wrap items-center justify-end gap-3">
+          <span class="text-xs text-gray-500 dark:text-gray-400">
+            把当前账号的全部自动化开关与种植施肥等设置保存到全部账号并逐个回读校验；各账号专属好友名单/黑名单保留。
+          </span>
           <BaseButton
             variant="secondary"
             size="sm"

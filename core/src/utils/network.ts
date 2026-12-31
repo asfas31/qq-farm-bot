@@ -752,7 +752,8 @@ function handleMessage(data: Buffer): void {
 
             const pending = pendingCallbacks.get(clientSeqVal);
             const expectedError = !!pending && pending.expectedErrorCodes.has(errorCode);
-            if (errorCode !== 0 && !expectedError) {
+            // 1009001 分享奖励已领取是每日分享自动化的正常幂等结果，不再按 warn 级别记错误日志
+            if (errorCode !== 0 && !expectedError && errorCode !== 1009001) {
                 logWarn('错误', `${meta.service_name}.${meta.method_name} code=${errorCode} ${meta.error_message || ''}`);
             }
 

@@ -28,6 +28,11 @@ test('qq ranch roster does not call FriendService.GetAll when known gids are emp
     assert.match(src, /friends: \[\], expiresAt/);
 });
 
+test('already-claimed share reward error is no longer logged as a gateway warning', () => {
+    const src = read('src/utils/network.ts');
+    assert.match(src, /errorCode !== 0 && !expectedError && errorCode !== 1009001/);
+});
+
 test('notify/offline reminder silently skips when no push channel is configured', () => {
     const notify = read('src/services/bot-notify.ts');
     const reminder = read('src/runtime/relogin-reminder.ts');

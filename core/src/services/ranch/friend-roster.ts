@@ -85,6 +85,12 @@ export async function getRanchFriendList(checkpoint?: (completedBatch: boolean) 
     const gids: number[] = CONFIG.platform === 'qq' ? getKnownFriendGids().filter((gid: number) => gid !== self) : [];
     const key = `${CONFIG.platform}:${self}:${gids.join(',')}`;
     if (!fresh && cache && cache.socket === socket && cache.key === key && Date.now() < cache.expiresAt) return cache.friends;
+    // QQ 端 FriendService.GetAll 固定报 1000020；已知好友 GID 为空时直接返回空名单，不再退化调用 GetAll
+    if (CONFIG.platform === 'qq' && !gids.length) {
+        cache = { socket, key, friends: [], expiresAt: Date.now() + getFriendsListCacheTtlSec() * 1000 };
+        sync = null;
+        return [];
+    }
     if (fresh || !sync || sync.socket !== socket || sync.key !== key) {
         sync = { socket, key, offset: 0, friends: new Map() };
     }

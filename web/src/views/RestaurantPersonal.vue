@@ -47,11 +47,13 @@ const loading = computed(() => Boolean(
   || (activeTab.value === 'items' && restaurantStore.loadingPages.items),
 ))
 
-async function loadActive(silent = false) {
+async function loadActive(silent = false, withOverview = true) {
   const id = String(currentAccountId.value || '')
   if (!id || !isOnline.value)
     return
-  const tasks: Promise<any>[] = [restaurantStore.loadPage(id, 'overview', { silent })]
+  const tasks: Promise<any>[] = []
+  if (withOverview)
+    tasks.push(restaurantStore.loadPage(id, 'overview', { silent }))
   if (activeTab.value === 'tasks')
     tasks.push(restaurantStore.loadPage(id, 'tasks', { silent }))
   else if (activeTab.value === 'items')
@@ -59,37 +61,86 @@ async function loadActive(silent = false) {
   await Promise.all(tasks)
 }
 
-watch([currentAccountId, isOnline, activeTab], ([id, online]) => {
+watch([currentAccountId, isOnline], ([id, online]) => {
   if (id && online)
-    void loadActive(false)
+    void loadActive(false, true)
 }, { immediate: true })
 
-// 打开餐厅页时后端会让机器人留在餐厅场景迎客；每 5 秒续期并刷新在桌订单，离开页面约 75 秒后自动回农场。
-let overviewPollTimer: ReturnType<typeof setInterval> | null = null
+// 切换 tab 只加载该 tab 自己的数据，不再重复拉整套概览（概览包含十余个 RPC）
+watch(activeTab, (tab) => {
+  if (tab === 'slots')
+    return
+  void loadActive(true, false)
+})
 
-async function pollOverview() {
+// 打开餐厅页时后端会让机器人留在餐厅场景迎客；只低频轮询轻量订单接口（单次 GetRestaurant），
+// 失败时指数退避（15s→30s→60s），页面隐藏/离开时暂停；离开约 75 秒后自动回农场。
+const ORDER_POLL_MS = 15000
+let pollTimer: ReturnType<typeof setTimeout> | null = null
+let pollFailures = 0
+let pollInFlight = false
+let pollDisposed = false
+
+function schedulePoll(delay: number) {
+  if (pollDisposed)
+    return
+  if (pollTimer)
+    clearTimeout(pollTimer)
+  pollTimer = setTimeout(() => { void pollOrders() }, delay)
+}
+
+async function pollOrders() {
+  if (pollDisposed)
+    return
   const id = String(currentAccountId.value || '')
-  if (!id || !isOnline.value || busy.value)
+  if (!id || !isOnline.value || busy.value || pollInFlight || (typeof document !== 'undefined' && document.hidden)) {
+    schedulePoll(ORDER_POLL_MS)
     return
-  if (typeof document !== 'undefined' && document.hidden)
-    return
-  await restaurantStore.loadPage(id, 'overview', { silent: true })
+  }
+  pollInFlight = true
+  let delay = ORDER_POLL_MS
+  try {
+    const res = await restaurantStore.loadOrders(id)
+    if (res.ok) {
+      pollFailures = 0
+    }
+    else {
+      pollFailures = Math.min(3, pollFailures + 1)
+      delay = Math.min(60000, ORDER_POLL_MS * (2 ** pollFailures))
+    }
+  }
+  catch {
+    pollFailures = Math.min(3, pollFailures + 1)
+    delay = Math.min(60000, ORDER_POLL_MS * (2 ** pollFailures))
+  }
+  finally {
+    pollInFlight = false
+    schedulePoll(delay)
+  }
 }
 
 function handleVisibilityChange() {
-  if (!document.hidden)
-    void pollOverview()
+  if (!document.hidden) {
+    pollFailures = 0
+    if (pollTimer) {
+      clearTimeout(pollTimer)
+      pollTimer = null
+    }
+    void pollOrders()
+  }
 }
 
 onMounted(() => {
-  overviewPollTimer = setInterval(() => { void pollOverview() }, 5000)
+  pollDisposed = false
+  schedulePoll(ORDER_POLL_MS)
   document.addEventListener('visibilitychange', handleVisibilityChange)
 })
 
 onBeforeUnmount(() => {
-  if (overviewPollTimer) {
-    clearInterval(overviewPollTimer)
-    overviewPollTimer = null
+  pollDisposed = true
+  if (pollTimer) {
+    clearTimeout(pollTimer)
+    pollTimer = null
   }
   document.removeEventListener('visibilitychange', handleVisibilityChange)
 })
@@ -502,7 +553,7 @@ function slotPct(slot: any) {
             v-if="!openOrders.length"
             bare
             title="暂无在桌订单"
-            description="打开本页时机器人会留在餐厅场景迎客并每 5 秒刷新，顾客到店后会显示在此处；离开约 75 秒后自动回农场"
+            description="打开本页时机器人会留在餐厅场景迎客，每 15 秒轻量刷新在桌订单，顾客到店后会显示在此处；离开约 75 秒后自动回农场"
             icon="i-carbon-receipt"
           />
           <div v-else class="rst-item-grid">

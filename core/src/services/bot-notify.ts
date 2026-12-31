@@ -119,6 +119,8 @@ async function notifyEvent(event: string, opts: NotifyEventOptions): Promise<boo
     try {
         const cfg = notifyStore.getConfig();
         if (!cfg.enabled || cfg.events[event] !== true) return false;
+        // 管理员事件全部走 QQ 官方机器人渠道；未配置渠道时直接跳过，不反复输出警告日志
+        if (!getQQBotChannel()) return false;
         const now = Date.now();
         const key = String(opts.key || event);
         const throttle = Math.max(0, Number(opts.throttleMs) || 0);
@@ -405,7 +407,8 @@ async function pollLedgerOnce(): Promise<number> {
     let pushed = 0;
     try {
         const cfg = notifyStore.getConfig();
-        const adminOn = cfg.enabled && cfg.events.ledger === true;
+        // 管理员流水汇总需要全局开关打开且确实配置了可用的 QQ 官方机器人渠道，否则不积压 pending
+        const adminOn = cfg.enabled && cfg.events.ledger === true && !!getQQBotChannel();
         let accounts: any[] = [];
         try { accounts = (store.getAccounts ? store.getAccounts().accounts : []) || []; } catch {}
         const state = ledgerState();

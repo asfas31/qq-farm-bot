@@ -140,6 +140,39 @@ export const useRestaurantStore = defineStore('restaurant', () => {
     }
   }
 
+  /** 轻量刷新在桌订单：只请求单次 GetRestaurant，不重拉整套概览，供页面低频轮询使用。 */
+  async function loadOrders(targetAccountId: string): Promise<{ ok: boolean, error?: string }> {
+    const id = String(targetAccountId || '').trim()
+    if (!id)
+      return { ok: false, error: '缺少账号' }
+    try {
+      const { data } = await api.get('/api/restaurant/orders', {
+        headers: { 'x-account-id': id },
+        skipErrorToast: true,
+      } as any)
+      if (accountId.value !== id)
+        return { ok: false }
+      if (!data?.ok) {
+        return { ok: false, error: getApiErrorMessage(data, '订单刷新失败') }
+      }
+      const page = pages.overview
+      const payload = data.data || {}
+      if (page && typeof page === 'object') {
+        pages.overview = {
+          ...page,
+          status: payload.status ?? page.status,
+          serverTime: payload.serverTime ?? page.serverTime,
+          sceneHold: payload.sceneHold || page.sceneHold,
+          restaurant: page.restaurant ? { ...page.restaurant, open_orders: payload.open_orders || [] } : page.restaurant,
+        }
+      }
+      return { ok: true }
+    }
+    catch (cause: any) {
+      return { ok: false, error: getApiErrorMessage(cause, '订单刷新失败') }
+    }
+  }
+
   async function runAction(
     targetAccountId: string,
     action: string,
@@ -241,6 +274,7 @@ export const useRestaurantStore = defineStore('restaurant', () => {
     clear,
     syncAccount,
     loadPage,
+    loadOrders,
     runAction,
     claimEvents,
     dishIcon,

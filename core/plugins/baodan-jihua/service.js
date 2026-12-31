@@ -95,6 +95,7 @@ function project(child) {
 function createService(options = {}) {
     const client = options.client || createClient(options);
     const log = options.log || (() => {});
+    let dailyClaimCooldownUntil = 0;
     async function getState() {
         const child = findChild(await client.list());
         if (!child) return { available: false, name: '爆单计划', groupId: GROUP_ID, childId: CHILD_ID };
@@ -107,16 +108,27 @@ function createService(options = {}) {
         let state = await getState();
         if (!state.available) return { actions };
         // 每日任务积分：HAR 实证 cmd101 后积分与可领档位更新；无可领时
-        // 服务端可能报错，失败不阻断免费档领取。
-        try {
-            const reply = await client.operate(101, { pass_daily_claim: { inner: { id: 1, count: 3 } } });
-            const child = reply.node && num(reply.node.info && reply.node.info.id) === CHILD_ID ? reply.node : null;
-            if (child) {
-                const next = project(child);
-                if (next.points > state.points) actions.push(`爆单计划领取每日任务积分 ${state.points}→${next.points}`);
-                state = next;
+        // 服务端会报 1034005（活动参数错误），失败不阻断免费档领取，并冷却 6 小时避免每轮刷错误日志。
+        if (Date.now() >= dailyClaimCooldownUntil) {
+            try {
+                const reply = await client.operate(101, { pass_daily_claim: { inner: { id: 1, count: 3 } } });
+                const child = reply.node && num(reply.node.info && reply.node.info.id) === CHILD_ID ? reply.node : null;
+                if (child) {
+                    const next = project(child);
+                    if (next.points > state.points) actions.push(`爆单计划领取每日任务积分 ${state.points}→${next.points}`);
+                    state = next;
+                }
+                dailyClaimCooldownUntil = 0;
+            } catch (e) {
+                const text = String(e.message || e || '');
+                if (text.includes('1034005') || text.includes('活动参数错误')) {
+                    dailyClaimCooldownUntil = Date.now() + 6 * 60 * 60 * 1000;
+                    log('爆单计划每日积分暂不可领（1034005），6 小时后再试');
+                } else {
+                    log(`爆单计划每日积分领取未执行：${text}`);
+                }
             }
-        } catch (e) { log(`爆单计划每日积分领取未执行：${e.message || e}`); }
+        }
         if (state.claimableFree > 0) {
             const reply = await client.operate(76, { pass_claim: { id: 0 } });
             const rewards = ((reply.pass_claim_result || {}).rewards || []).map(itemText).filter(Boolean);

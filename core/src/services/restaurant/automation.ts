@@ -740,7 +740,9 @@ async function autoBuild(restaurant: any): Promise<number> {
         const cost = cfg.parseRestaurantCosts(nextExpansion.items).find((row: any) => row.id === 1034)?.count || 0;
         if (cost <= balance) {
             const size = Math.max(1, toNum(nextExpansion.size) || 1);
+            let expandStopped = false;
             for (const cells of [{ xCells: size, yCells: 0 }, { xCells: 0, yCells: size }]) {
+                if (expandStopped) break;
                 try {
                     await execute('expandLayout', cells);
                     log('餐厅', `自动扩建餐厅 ×${size}`, { module: 'restaurant', event: 'restaurant_build', result: 'ok' });
@@ -749,16 +751,24 @@ async function autoBuild(restaurant: any): Promise<number> {
                     if (isBusyError(error)) throw error;
                     const text = String((error as any)?.message || error || '');
                     if (text.includes('1054429') || text.includes('扩建所需餐厅等级不足') || text.includes('等级不足') || isLockedError(error)) {
-                        blockFeature('expand', '餐厅等级不足，暂停自动扩建', 60);
+                        blockFeature('expand', '餐厅等级不足，暂停自动扩建', 360);
+                        expandStopped = true;
                         break;
                     }
-                    if (isNotOpenError(error)) { blockFeature('expand', '餐厅扩建暂未开放，暂停自动扩建', 60); break; }
+                    if (text.includes('1054421') || text.includes('扩建方向、步长或目标尺寸不符合当前档位')) {
+                        // 方向/步长与当前档位不匹配时，继续试另一个方向只会再触发一次等级错误并刷日志
+                        blockFeature('expand', '当前扩建方向或尺寸不符合档位，暂停自动扩建', 360);
+                        expandStopped = true;
+                        break;
+                    }
+                    if (isNotOpenError(error)) { blockFeature('expand', '餐厅扩建暂未开放，暂停自动扩建', 360); expandStopped = true; break; }
                 }
             }
         }
     }
     const furnitures = Array.isArray(restaurant?.layout?.furnitures) ? restaurant.layout.furnitures : [];
     for (const item of furnitures) {
+        if (isFeatureBlocked('upgrade')) break;
         const config = cfg.getRestaurantFurniture(toNum(item.item_id));
         if (!config) continue;
         const currentLevel = toNum(item.level) || 1;
@@ -778,6 +788,13 @@ async function autoBuild(restaurant: any): Promise<number> {
         } catch (error) {
             if (isLockedError(error)) { blockFeature('build', '装修功能未解锁，暂停自动装修/皮肤'); return 0; }
             if (isBusyError(error)) throw error;
+            const text = String((error as any)?.message || error || '');
+            if (text.includes('1033002') || text.includes('等级不足')) {
+                blockFeature('upgrade', '家具升级等级不足，暂停家具升级', 360);
+            } else {
+                blockFeature('upgrade', '家具升级失败，暂停家具升级', 60);
+            }
+            break;
         }
     }
     return 0;

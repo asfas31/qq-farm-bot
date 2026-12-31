@@ -97,6 +97,7 @@ function createDataProvider(options: DataProviderOptions) {
             callWorkerApi(resolveAccountRefId(accountRef), method, ...args),
         // 餐厅经营工作空间（餐厅页面数据 / 手动操作 / 活动领奖）
         getRestaurantPage: (accountRef: string, page = 'overview') => callWorkerApi(resolveAccountRefId(accountRef), 'getRestaurantPage', page),
+        getRestaurantOrders: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'getRestaurantOrders'),
         operateRestaurant: (accountRef: string, action: string, input: unknown = {}) => callWorkerApi(resolveAccountRefId(accountRef), 'operateRestaurant', action, input),
         claimRestaurantEvents: (accountRef: string) => callWorkerApi(resolveAccountRefId(accountRef), 'claimRestaurantEvents'),
 

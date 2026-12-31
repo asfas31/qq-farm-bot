@@ -42,6 +42,7 @@ const API_CALL_TIMEOUTS_MS: Record<string, number> = {
     // （登录场景 + 读取 + 恢复场景可能串多个 RPC）。默认 10s 会在后台巡查/好友互动期间误报 API Timeout，
     // 前端把 API Timeout 映射成「游戏服务响应超时」并回退显示默认的 Lv.0 / 0，看上去像 worker 卡死。
     getRestaurantPage: 60000,
+    getRestaurantOrders: 20000,
     operateRestaurant: 60000,
     claimRestaurantEvents: 60000,
 };

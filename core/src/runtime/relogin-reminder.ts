@@ -64,10 +64,7 @@ function createReloginReminderService(options: ReloginReminderOptions) {
         const logLabel = String(payload.logLabel || '事件提醒').trim() || '事件提醒';
         try {
             const targets = readPushChannels(cfg || {}).filter(entry => entry.enabled);
-            if (!targets.length) {
-                log('错误', '未启用已配置的推送渠道');
-                return;
-            }
+            if (!targets.length) return; // 未配置/未启用推送渠道：静默跳过，不记为错误
             if (!title || !content) {
                 log('错误', '推送标题或内容为空');
                 return;

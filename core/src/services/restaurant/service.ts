@@ -667,8 +667,26 @@ async function getMallData(): Promise<any> {
     };
 }
 
+/** 轻量实时订单读取：只进入餐厅场景并调用一次 GetRestaurant，供页面轮询专用，避免每 5 秒拉整套概览的十余个 RPC。 */
+async function getOrdersData(): Promise<any> {
+    await holdSceneForViewing().catch(() => null);
+    const data = await inScene(async () => {
+        const restaurant = await getRestaurantRaw();
+        if (!restaurant) return { exists: false, status: 0, serverTime: getServerTimeSec(), open_orders: [] };
+        const plainRestaurant = plain('Restaurant', restaurant);
+        return {
+            exists: isRestaurantCreated(restaurant),
+            status: toNum(restaurant.status),
+            serverTime: getServerTimeSec(),
+            open_orders: plainRestaurant?.open_orders || [],
+        };
+    });
+    if (data && typeof data === 'object') data.sceneHold = getViewHoldStatus();
+    return data;
+}
+
 async function getPage(page: string): Promise<any> {
-    // 打开概览页时停留在餐厅场景迎客；前端轮询会续期，关闭页面约 75 秒后自动回农场场景。
+    // 打开概览页时停留在餐厅场景迎客；前端轻量轮询会续期，关闭页面约 75 秒后自动回农场场景。
     if (page === 'overview') await holdSceneForViewing().catch(() => null);
     const data = await inScene(async () => {
         switch (page) {
@@ -729,6 +747,6 @@ module.exports = {
     getRestaurantItemBalance,
     getRestaurantRaw, getRecipeRaw, getEmployRaw, getStudyRaw, getStaffCandidatesRaw,
     getBuilderRaw, getActivityTaskEvents, getFriendsRaw, getFriendsPlain,
-    getOverviewData, getRecipesData, getStaffData, getBuildData, getStudyData, getEventsData, getUsableItems, getPage, getGrowthFundEvents, getInviteGiftEvents,
+    getOverviewData, getRecipesData, getStaffData, getBuildData, getStudyData, getEventsData, getUsableItems, getPage, getOrdersData, getGrowthFundEvents, getInviteGiftEvents,
     flattenActivityGroups, taskEventsFromReply, decorateDish, recipeList, plain, list, ms, toNum, cfg, errText,
 };

@@ -707,6 +707,18 @@ export class WorkerApiDispatcher {
                     result = await pending;
                     break;
                 }
+                case 'getRestaurantOrders': {
+                    const key = '__orders';
+                    let pending = this.restaurantPageInflight.get(key);
+                    if (!pending) {
+                        pending = Promise.resolve()
+                            .then(() => require('../services/restaurant/service').getOrdersData())
+                            .finally(() => { this.restaurantPageInflight.delete(key); });
+                        this.restaurantPageInflight.set(key, pending);
+                    }
+                    result = await pending;
+                    break;
+                }
                 case 'operateRestaurant':
                     result = await require('../services/restaurant/actions').manual(String(args[0] || ''), args[1]);
                     break;

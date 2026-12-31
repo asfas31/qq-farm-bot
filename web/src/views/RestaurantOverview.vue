@@ -84,21 +84,61 @@ watch([currentAccountId, isOnline], ([id, online]) => {
     void refresh(false)
 }, { immediate: true })
 
-// 概览页每 5 秒续期餐厅迎客场景并刷新在桌订单；关闭/隐藏页面约 75 秒后自动回农场场景。
-let overviewPollTimer: ReturnType<typeof setInterval> | null = null
+// 概览页只低频轮询轻量订单接口（单次 GetRestaurant），不再反复拉整套概览；
+// 失败时指数退避（15s→30s→60s），页面隐藏/离开即暂停；关闭约 75 秒后自动回农场场景。
+const ORDER_POLL_MS = 15000
+let pollTimer: ReturnType<typeof setTimeout> | null = null
+let pollFailures = 0
+let pollInFlight = false
+let pollDisposed = false
 
-async function pollOverview() {
+function schedulePoll(delay: number) {
+  if (pollDisposed)
+    return
+  if (pollTimer)
+    clearTimeout(pollTimer)
+  pollTimer = setTimeout(() => { void pollOrders() }, delay)
+}
+
+async function pollOrders() {
+  if (pollDisposed)
+    return
   const id = String(currentAccountId.value || '')
-  if (!id || !isOnline.value || busy.value)
+  if (!id || !isOnline.value || busy.value || pollInFlight || (typeof document !== 'undefined' && document.hidden)) {
+    schedulePoll(ORDER_POLL_MS)
     return
-  if (typeof document !== 'undefined' && document.hidden)
-    return
-  await restaurantStore.loadPage(id, 'overview', { silent: true })
+  }
+  pollInFlight = true
+  let delay = ORDER_POLL_MS
+  try {
+    const res = await restaurantStore.loadOrders(id)
+    if (res.ok) {
+      pollFailures = 0
+    }
+    else {
+      pollFailures = Math.min(3, pollFailures + 1)
+      delay = Math.min(60000, ORDER_POLL_MS * (2 ** pollFailures))
+    }
+  }
+  catch {
+    pollFailures = Math.min(3, pollFailures + 1)
+    delay = Math.min(60000, ORDER_POLL_MS * (2 ** pollFailures))
+  }
+  finally {
+    pollInFlight = false
+    schedulePoll(delay)
+  }
 }
 
 function handleVisibilityChange() {
-  if (!document.hidden)
-    void pollOverview()
+  if (!document.hidden) {
+    pollFailures = 0
+    if (pollTimer) {
+      clearTimeout(pollTimer)
+      pollTimer = null
+    }
+    void pollOrders()
+  }
 }
 
 const profile = computed(() => overview.value?.profile || null)
@@ -327,15 +367,17 @@ onMounted(() => {
     stopDragMode: () => { layout.editing.value = false },
     reset: layout.resetLayout,
   }
-  overviewPollTimer = setInterval(() => { void pollOverview() }, 5000)
+  pollDisposed = false
+  schedulePoll(ORDER_POLL_MS)
   document.addEventListener('visibilitychange', handleVisibilityChange)
 })
 
 onBeforeUnmount(() => {
   appStore.overviewLayoutHost = null
-  if (overviewPollTimer) {
-    clearInterval(overviewPollTimer)
-    overviewPollTimer = null
+  pollDisposed = true
+  if (pollTimer) {
+    clearTimeout(pollTimer)
+    pollTimer = null
   }
   document.removeEventListener('visibilitychange', handleVisibilityChange)
 })

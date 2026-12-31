@@ -137,6 +137,9 @@ const DEFAULT_ACCOUNT_CONFIG: AccountConfig = {
         restaurant_auto_hire: true,
         /** 自动应答员工信任检查：仅回应对方已发起、待接收方选择的检查，按服务端收益表选最优 */
         restaurant_auto_trust_check: true,
+        /** 自动购买餐厅外卖（外卖 80041/80042/80043，无人机大份优先），每通道每天最多 count 份 */
+        restaurant_auto_buy_takeout: true,
+        restaurant_auto_buy_takeout_count: 1,
         restaurant_auto_use_takeout: true,
         /** 自动清理自己餐厅里的好友互动道具（SocialItem） */
         restaurant_auto_clean_social: true,
@@ -556,6 +559,9 @@ function normalizeAccountConfig(input: unknown, fallback: AccountConfig = DEFAUL
             } else if (k === 'restaurant_restock_threshold_percent') {
                 const parsed = Math.floor(Number(v));
                 cfg.automation.restaurant_restock_threshold_percent = Number.isFinite(parsed) ? Math.max(1, Math.min(100, parsed || 20)) : 20;
+            } else if (k === 'restaurant_auto_buy_takeout_count') {
+                const parsed = Math.floor(Number(v));
+                cfg.automation.restaurant_auto_buy_takeout_count = Number.isFinite(parsed) ? Math.max(1, Math.min(20, parsed || 1)) : 1;
             } else if (k === 'restaurant_action_delay_seconds') {
                 const parsed = Math.floor(Number(v));
                 cfg.automation.restaurant_action_delay_seconds = Number.isFinite(parsed) ? Math.max(0, Math.min(60, parsed || 0)) : 0;

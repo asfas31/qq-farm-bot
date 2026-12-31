@@ -1,7 +1,7 @@
 export {};
 
 const { getAutomation } = require('../../models/store');
-const { toNum, log, getServerTimeSec, getSystemClockMinutes } = require('../../utils/utils');
+const { toNum, log, getServerTimeSec, getSystemClockMinutes, getSystemDateKey } = require('../../utils/utils');
 const { inScene, rpcActivity, withFriendRestaurant } = require('./transport');
 const { execute, executeActivity } = require('./actions');
 const { restaurantQuietMinutesRemaining } = require('../../config/restaurant-automation');
@@ -17,6 +17,10 @@ let busyUntil = 0;
 let lastBusyLogAt = 0;
 let lastOwnActionAt = 0;
 let lastStudyActionAt = 0;
+// 自动购买外卖（80041/80042/80043）的每日额度计数与失败冷却
+let takeoutBuyDate = '';
+let takeoutBuyCounts: Record<string, number> = {};
+const takeoutBuyBlockedUntil = new Map<string, number>();
 const blockedResearch = new Map<number, number>();
 const blockedSpeedResearch = new Map<number, number>();
 const studyBlocked = new Map<number, number>();
@@ -36,6 +40,7 @@ const SWITCH_KEYS = [
     'restaurant_auto_staff_claim',
     'restaurant_auto_hire',
     'restaurant_auto_trust_check',
+    'restaurant_auto_buy_takeout',
     'restaurant_auto_use_takeout',
     'restaurant_auto_clean_social',
     'restaurant_auto_friend_interact',
@@ -154,6 +159,9 @@ function resetSchedule(): void {
     lastBusyLogAt = 0;
     lastOwnActionAt = 0;
     lastStudyActionAt = 0;
+    takeoutBuyDate = '';
+    takeoutBuyCounts = {};
+    takeoutBuyBlockedUntil.clear();
     blockedResearch.clear();
     studyBlocked.clear();
     friendInteractBlocked.clear();
@@ -549,16 +557,129 @@ async function autoHire(): Promise<number> {
     return 1;
 }
 
+/** 餐厅外卖道具：80041 小份 / 80042 中份 / 80043 大份（无人机外卖）；使用后产生外卖订单。 */
+const TAKEOUT_ITEM_IDS = [80043, 80042, 80041];
+const TAKEOUT_CURRENCY_VOUCHER = 1036;
+const TAKEOUT_CURRENCY_DIAMOND = 1004;
+const TAKEOUT_MALL_SLOTS = { gift: 8, limited: 9 } as const;
+
+function clampTakeoutCount(value: unknown): number {
+    const n = Math.floor(Number(value));
+    return Number.isFinite(n) && n > 0 ? Math.max(1, Math.min(20, n)) : 1;
+}
+
+/**
+ * 自动购买餐厅外卖：按「价格货币 + 奖励道具包含外卖 80041/80042/80043」匹配，不依赖商品名。
+ * - 礼包商店(8) · 厨神券(1036) → 小份外卖 80041
+ * - 礼包商店(8) · 钻石(1004) → 大份(无人机)优先，其次中份、小份
+ * - 限时商店(9) · 钻石(1004) → 大份(无人机)优先，其次中份、小份
+ * 每日每个货币/商店通道最多买 N 份（restaurant_auto_buy_takeout_count，默认 1，1–20），
+ * 余额不足、限购、已下架会安静跳过；出现意外失败时该通道冷却 30 分钟避免刷错误。
+ */
+async function autoBuyTakeout(auto: any): Promise<string> {
+    if (isFeatureBlocked('buy_takeout')) return '';
+    const today = getSystemDateKey();
+    if (takeoutBuyDate !== today) {
+        takeoutBuyDate = today;
+        takeoutBuyCounts = {};
+    }
+    const limitPerChannel = clampTakeoutCount(auto?.restaurant_auto_buy_takeout_count);
+    const targets: Array<{ key: string; label: string; slot: number; currency: number; itemIds: number[] }> = [
+        { key: 'gift_diamond', label: '礼包商店钻石外卖', slot: TAKEOUT_MALL_SLOTS.gift, currency: TAKEOUT_CURRENCY_DIAMOND, itemIds: [80043, 80042, 80041] },
+        { key: 'limited_diamond', label: '限时商店钻石外卖', slot: TAKEOUT_MALL_SLOTS.limited, currency: TAKEOUT_CURRENCY_DIAMOND, itemIds: [80043, 80042, 80041] },
+        { key: 'gift_voucher', label: '礼包商店厨神券外卖', slot: TAKEOUT_MALL_SLOTS.gift, currency: TAKEOUT_CURRENCY_VOUCHER, itemIds: [80041] },
+    ];
+    const slotGoods = new Map<number, any[]>();
+    const bought: string[] = [];
+    for (const target of targets) {
+        const now = Date.now();
+        if ((takeoutBuyBlockedUntil.get(target.key) || 0) > now) continue;
+        const leftQuota = limitPerChannel - (takeoutBuyCounts[target.key] || 0);
+        if (leftQuota <= 0) continue;
+        let goods = slotGoods.get(target.slot);
+        if (!goods) {
+            try {
+                const reply = await mall.getMallList(target.slot, false);
+                goods = Array.isArray(reply?.goods_list) ? reply.goods_list : [];
+                slotGoods.set(target.slot, goods);
+            } catch (error: any) {
+                takeoutBuyBlockedUntil.set(target.key, now + 30 * 60_000);
+                log('餐厅', `${target.label}读取商城失败：${error?.message || error}`, { module: 'restaurant', event: 'restaurant_buy_takeout', result: 'warn' });
+                continue;
+            }
+        }
+        const rankOf = (g: any) => {
+            const rewards = Array.isArray(g?.reward_items) ? g.reward_items : [];
+            const hit = rewards.find((r: any) => target.itemIds.includes(toNum(r?.id)));
+            return hit ? target.itemIds.indexOf(toNum(hit.id)) : 99;
+        };
+        const candidates = goods.filter((g: any) => {
+            if (!g || !toNum(g?.goods_id) || g.is_free || g.ad_only) return false;
+            if (g.share?.share_only && toNum(g.share?.share_status) !== 2) return false;
+            if (g.is_available === false) return false;
+            if (toNum(g?.price?.id) !== target.currency || toNum(g?.price?.count) <= 0) return false;
+            const limit = g?.purchase_limit;
+            const limitCount = toNum(limit?.limit_count);
+            if (limitCount > 0 && toNum(limit?.bought_count) >= limitCount) return false;
+            const rewards = Array.isArray(g?.reward_items) ? g.reward_items : [];
+            return rewards.some((r: any) => target.itemIds.includes(toNum(r?.id)));
+        }).sort((a: any, b: any) => rankOf(a) - rankOf(b));
+        if (!candidates.length) continue;
+        let balance = await service.getRestaurantItemBalance(target.currency);
+        let boughtHere = 0;
+        for (const g of candidates) {
+            const remainingQuota = limitPerChannel - (takeoutBuyCounts[target.key] || 0);
+            if (remainingQuota <= 0) break;
+            const priceCount = toNum(g?.price?.count);
+            if (priceCount <= 0 || balance < priceCount) continue;
+            const limit = g?.purchase_limit;
+            const limitCount = toNum(limit?.limit_count);
+            const limitLeft = limitCount > 0 ? limitCount - toNum(limit?.bought_count) : remainingQuota;
+            const times = Math.min(remainingQuota, Math.max(0, limitLeft));
+            for (let i = 0; i < times; i++) {
+                try {
+                    await execute('buyMallGoods', { goodsId: toNum(g.goods_id), count: 1 });
+                    balance -= priceCount;
+                    takeoutBuyCounts[target.key] = (takeoutBuyCounts[target.key] || 0) + 1;
+                    boughtHere++;
+                    const reward = (Array.isArray(g.reward_items) ? g.reward_items : []).find((r: any) => target.itemIds.includes(toNum(r?.id)));
+                    bought.push(`${g.name || `商品 #${toNum(g.goods_id)}`}${reward && toNum(reward.count) > 1 ? `×${toNum(reward.count)}` : ''}`);
+                } catch (error: any) {
+                    const text = String(error?.message || error || '');
+                    if (text.includes('不足') || text.includes('限购') || text.includes('上限') || text.includes('下架') || text.includes('不可购买') || text.includes('已售')) break;
+                    takeoutBuyBlockedUntil.set(target.key, now + 30 * 60_000);
+                    noteError('购买外卖', error);
+                    break;
+                }
+                await new Promise(resolve => setTimeout(resolve, 300));
+            }
+            if (boughtHere > 0) break; // 每次巡查每个通道只买当前优先档位的商品
+        }
+    }
+    if (!bought.length) return '';
+    log('餐厅', `自动购买外卖：${bought.join('、')}`, { module: 'restaurant', event: 'restaurant_buy_takeout', result: 'ok' });
+    return `购买外卖${bought.length}`;
+}
+
+/** 使用仓库里的餐厅外卖道具（80043 大份/无人机 → 80042 中份 → 80041 小份），每种每次巡查使用 1 个，避免一次吞完库存。 */
 async function autoUseTakeout(): Promise<number> {
     const items = await service.getUsableItems();
+    const takeouts = items
+        .filter((usable: any) => usable.effect === '餐厅外卖' && toNum(usable.count) > 0)
+        .sort((a: any, b: any) => {
+            const ra = TAKEOUT_ITEM_IDS.indexOf(toNum(a.itemId));
+            const rb = TAKEOUT_ITEM_IDS.indexOf(toNum(b.itemId));
+            return (ra < 0 ? 99 : ra) - (rb < 0 ? 99 : rb);
+        });
     let used = 0;
-    for (const usable of items) {
-        if (usable.effect !== '餐厅外卖' || toNum(usable.count) <= 0) continue;
+    for (const usable of takeouts.slice(0, 3)) {
         try {
-            await execute('useItem', { itemId: usable.itemId, count: toNum(usable.count) });
+            await execute('useItem', { itemId: toNum(usable.itemId), count: 1 });
             used++;
+            await new Promise(resolve => setTimeout(resolve, 300));
         } catch (error) {
             noteError('使用外卖道具', error);
+            break;
         }
     }
     return used;
@@ -906,6 +1027,10 @@ async function run(): Promise<void> {
                     if (isLockedError(error)) blockFeature('trust_check', '员工功能未解锁，暂停自动应答信任检查');
                     else noteError('信任检查', error);
                 }
+            }
+            if (!quietSpending && enabled('restaurant_auto_buy_takeout')) {
+                await waitOwnDelay(ownDelayMs);
+                try { const msg = await autoBuyTakeout(auto); if (msg) actions.push(msg); } catch (error) { noteError('购买外卖', error); }
             }
             if (!quietSpending && enabled('restaurant_auto_use_takeout')) {
                 await waitOwnDelay(ownDelayMs);

@@ -137,6 +137,8 @@ const defaultAutomation = {
   restaurant_auto_staff_claim: true,
   restaurant_auto_hire: true,
   restaurant_auto_trust_check: true,
+  restaurant_auto_buy_takeout: true,
+  restaurant_auto_buy_takeout_count: 1,
   restaurant_auto_use_takeout: true,
   restaurant_auto_clean_social: true,
   restaurant_auto_friend_interact: true,

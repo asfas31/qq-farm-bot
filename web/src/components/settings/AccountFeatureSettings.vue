@@ -139,7 +139,8 @@ const RESTAURANT_SWITCHES = [
   { key: 'restaurant_auto_staff_claim', label: '自动领取员工工资', desc: '员工工资可领时自动领取。' },
   { key: 'restaurant_auto_hire', label: '自动雇佣员工', desc: '有空缺且符合条件时自动雇佣。' },
   { key: 'restaurant_auto_trust_check', label: '自动应答信任检查', desc: '收到好友店主发起的信任检查时，按当前检查公布的收益表为员工方选收益最高的一项并自动已读结果；不主动发起、不耗道具。' },
-  { key: 'restaurant_auto_use_takeout', label: '自动使用外卖道具', desc: '背包有外卖道具时自动使用换取菜品收益。' },
+  { key: 'restaurant_auto_buy_takeout', label: '自动购买餐厅外卖（无人机 / 大份优先）', desc: '礼包商店 / 限时商店出现用钻石(1004)或厨神券(1036)购买的外卖道具时自动补充：钻石通道优先买大份(无人机80043)→中份→小份，厨神券通道买小份；每个通道每天最多买下方设置的份数（默认 1 份），余额不足或限购会跳过。' },
+  { key: 'restaurant_auto_use_takeout', label: '自动使用外卖道具（大份 → 小份）', desc: '仓库有餐厅外卖道具时自动使用：优先大份（无人机 80043）→中份 80042→小份 80041，每种每次巡查用 1 个，最多 3 个，避免一次吞完库存。' },
   { key: 'restaurant_auto_clean_social', label: '自动清理餐厅社交物品', desc: '好友在餐厅放置的互动道具到期前自动清理。' },
   { key: 'restaurant_auto_friend_interact', label: '自动好友餐厅互动（蹭饭 / 帮清垃圾）', desc: '好友可蹭饭时先进入好友餐厅场景再蹭饭（moochDish），可帮清垃圾时读取访客视图并清理（cleanTrash）；每次巡查各最多处理 12 次，不再因“不在好友餐厅内”失败。' },
   { key: 'restaurant_event_claim', label: '自动领取活动奖励', desc: '自动领取开业大吉任务/里程碑、餐厅相聚邀请礼等活动奖励。' },
@@ -1072,6 +1073,13 @@ watch(() => props.currentAccountId, loadQixiFriends)
                   />
                 </div>
                 <div class="grid gap-3 sm:grid-cols-2">
+                  <BaseInput
+                    v-model.number="automation.automation.restaurant_auto_buy_takeout_count"
+                    label="自动购买外卖：每个通道每日最多份数（1–20）"
+                    type="number"
+                    :min="1"
+                    :max="20"
+                  />
                   <BaseInput
                     v-model="automation.automation.restaurant_quiet_start"
                     label="安静时段开始（HH:mm，可跨午夜）"

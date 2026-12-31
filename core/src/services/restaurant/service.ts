@@ -2,7 +2,7 @@ export {};
 
 const { CONFIG } = require('../../config/config');
 const { types } = require('../../utils/proto');
-const { rpc, rpcActivity, inScene } = require('./transport');
+const { rpc, rpcActivity, inScene, holdSceneForViewing, getViewHoldStatus } = require('./transport');
 const { getServerTimeSec, toNum, toLong } = require('../../utils/utils');
 const { sendMsgAsync } = require('../../utils/network');
 const { getEffectiveKnownQqFriendGids } = require('../friend/gid-manager');
@@ -668,7 +668,9 @@ async function getMallData(): Promise<any> {
 }
 
 async function getPage(page: string): Promise<any> {
-    return inScene(async () => {
+    // 打开概览页时停留在餐厅场景迎客；前端轮询会续期，关闭页面约 75 秒后自动回农场场景。
+    if (page === 'overview') await holdSceneForViewing().catch(() => null);
+    const data = await inScene(async () => {
         switch (page) {
             case 'overview': return getOverviewData();
             case 'recipes': return getRecipesData();
@@ -692,6 +694,8 @@ async function getPage(page: string): Promise<any> {
             default: throw Object.assign(new Error('未知餐厅页面'), { code: 'INVALID_PAGE' });
         }
     });
+    if (data && typeof data === 'object') data.sceneHold = getViewHoldStatus();
+    return data;
 }
 
 /**

@@ -84,6 +84,23 @@ watch([currentAccountId, isOnline], ([id, online]) => {
     void refresh(false)
 }, { immediate: true })
 
+// 概览页每 5 秒续期餐厅迎客场景并刷新在桌订单；关闭/隐藏页面约 75 秒后自动回农场场景。
+let overviewPollTimer: ReturnType<typeof setInterval> | null = null
+
+async function pollOverview() {
+  const id = String(currentAccountId.value || '')
+  if (!id || !isOnline.value || busy.value)
+    return
+  if (typeof document !== 'undefined' && document.hidden)
+    return
+  await restaurantStore.loadPage(id, 'overview', { silent: true })
+}
+
+function handleVisibilityChange() {
+  if (!document.hidden)
+    void pollOverview()
+}
+
 const profile = computed(() => overview.value?.profile || null)
 const restaurant = computed(() => overview.value?.restaurant || null)
 const displayName = computed(() => {
@@ -310,10 +327,17 @@ onMounted(() => {
     stopDragMode: () => { layout.editing.value = false },
     reset: layout.resetLayout,
   }
+  overviewPollTimer = setInterval(() => { void pollOverview() }, 5000)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
 })
 
 onBeforeUnmount(() => {
   appStore.overviewLayoutHost = null
+  if (overviewPollTimer) {
+    clearInterval(overviewPollTimer)
+    overviewPollTimer = null
+  }
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
 })
 </script>
 

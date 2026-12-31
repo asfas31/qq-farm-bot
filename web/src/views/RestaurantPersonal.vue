@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import NTab from '@/components/ui/NTab.vue'
 import { storeToRefs } from 'pinia'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import PageTabs from '@/components/PageTabs.vue'
 import RestaurantGate from '@/components/restaurant/RestaurantGate.vue'
@@ -63,6 +63,36 @@ watch([currentAccountId, isOnline, activeTab], ([id, online]) => {
   if (id && online)
     void loadActive(false)
 }, { immediate: true })
+
+// 打开餐厅页时后端会让机器人留在餐厅场景迎客；每 5 秒续期并刷新在桌订单，离开页面约 75 秒后自动回农场。
+let overviewPollTimer: ReturnType<typeof setInterval> | null = null
+
+async function pollOverview() {
+  const id = String(currentAccountId.value || '')
+  if (!id || !isOnline.value || busy.value)
+    return
+  if (typeof document !== 'undefined' && document.hidden)
+    return
+  await restaurantStore.loadPage(id, 'overview', { silent: true })
+}
+
+function handleVisibilityChange() {
+  if (!document.hidden)
+    void pollOverview()
+}
+
+onMounted(() => {
+  overviewPollTimer = setInterval(() => { void pollOverview() }, 5000)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+})
+
+onBeforeUnmount(() => {
+  if (overviewPollTimer) {
+    clearInterval(overviewPollTimer)
+    overviewPollTimer = null
+  }
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+})
 
 const profile = computed(() => overview.value?.profile || null)
 const restaurant = computed(() => overview.value?.restaurant || null)
@@ -456,7 +486,10 @@ function slotPct(slot: any) {
         <section class="farm-card rst-panel">
           <header class="rst-panel__head">
             <div>
-              <h3>在桌顾客订单</h3>
+              <h3>
+                在桌顾客订单
+                <span v-if="overview?.sceneHold?.active" class="rst-pill is-ready">迎客中</span>
+              </h3>
               <p class="rst-muted">
                 当前共 {{ openOrders.length }} 桌用餐或待上菜订单
               </p>
@@ -465,7 +498,13 @@ function slotPct(slot: any) {
               上菜 / 结账
             </BaseButton>
           </header>
-          <EmptyState v-if="!openOrders.length" bare title="暂无在桌订单" description="顾客到店下单后会实时显示在此处" icon="i-carbon-receipt" />
+          <EmptyState
+            v-if="!openOrders.length"
+            bare
+            title="暂无在桌订单"
+            description="打开本页时机器人会留在餐厅场景迎客并每 5 秒刷新，顾客到店后会显示在此处；离开约 75 秒后自动回农场"
+            icon="i-carbon-receipt"
+          />
           <div v-else class="rst-item-grid">
             <article v-for="order in openOrders" :key="order.order_id || `${order.place_id}-${order.client_order_id}`" class="rst-slot-card">
               <div class="rst-slot-card__top">

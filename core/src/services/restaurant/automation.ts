@@ -984,7 +984,12 @@ async function run(): Promise<void> {
     lastRunAt = now;
     try {
         await inScene(async (sceneRestaurant) => {
-            const restaurant = sceneRestaurant || await execute('getRestaurant').then((reply: any) => reply?.restaurant || null);
+            // 场景登录快照可能滞后于实时在桌订单；进入场景后主动拉一次 GetRestaurant 取权威数据，避免漏掉顾客。
+            let restaurant = sceneRestaurant;
+            try {
+                const fresh = await execute('getRestaurant').then((reply: any) => reply?.restaurant || null);
+                if (fresh) restaurant = fresh;
+            } catch {}
             if (!service.isRestaurantCreated(restaurant)) return;
             const actions: string[] = [];
             if (enabled('restaurant_auto_orders')) {

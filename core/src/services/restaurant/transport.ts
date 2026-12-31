@@ -124,10 +124,81 @@ function isUnlocked(): boolean {
     return Array.isArray(network.getUserState()?.unlockedSceneIds) && network.getUserState().unlockedSceneIds.includes(3);
 }
 
+// 面板打开餐厅页时让机器人留在餐厅场景“迎客”：顾客只在餐厅场景营业时才会到店下单。
+const VIEW_HOLD_MS = 75_000;
+let viewHold: { until: number; ws: any } | null = null;
+let viewHoldTimer: any = null;
+
+function getViewHoldStatus(): { active: boolean; until: number; holdMs: number } {
+    const active = !!(viewHold && Date.now() < viewHold.until && network.getWs() === viewHold.ws
+        && (network.getUserState()?.globalSceneId || 1) === 3);
+    return { active, until: active ? viewHold!.until : 0, holdMs: VIEW_HOLD_MS };
+}
+
+function scheduleViewHoldTimer(): void {
+    if (viewHoldTimer) {
+        clearTimeout(viewHoldTimer);
+        viewHoldTimer = null;
+    }
+    if (!viewHold) return;
+    const delay = Math.max(0, viewHold.until - Date.now()) + 50;
+    viewHoldTimer = setTimeout(() => {
+        viewHoldTimer = null;
+        void releaseViewHoldIfExpired().catch(() => null);
+    }, delay);
+    if (typeof viewHoldTimer.unref === 'function') viewHoldTimer.unref();
+}
+
+async function enterSceneWithContext(sceneId: number): Promise<any> {
+    return runWithSendContext({ check: () => null, onSent: () => {} }, () => network.loginGameScene(sceneId));
+}
+
+async function releaseViewHoldIfExpired(force = false): Promise<boolean> {
+    if (!viewHold) return false;
+    if (!force && Date.now() < viewHold.until) return false;
+    const hold = viewHold;
+    viewHold = null;
+    if (viewHoldTimer) {
+        clearTimeout(viewHoldTimer);
+        viewHoldTimer = null;
+    }
+    if (network.getWs() !== hold.ws) return false;
+    return runExclusiveAutomationTask('restaurant.view_release', async () => {
+        if ((network.getUserState()?.globalSceneId || 1) !== 3) return false;
+        try {
+            await enterSceneWithContext(1);
+            return true;
+        } catch (error: any) {
+            logWarn('餐厅', `迎客结束恢复农场场景失败：${error?.message || error}`, { module: 'restaurant', event: 'restaurant_view_restore' });
+            return false;
+        }
+    }, { priority: true });
+}
+
+async function holdSceneForViewing(holdMs = VIEW_HOLD_MS): Promise<void> {
+    if (!isUnlocked()) return;
+    const ws = network.getWs();
+    if (!ws) return;
+    if (getViewHoldStatus().active) {
+        viewHold = { until: Date.now() + holdMs, ws };
+        scheduleViewHoldTimer();
+        return;
+    }
+    await runExclusiveAutomationTask('restaurant.view_hold', async () => {
+        if (network.getWs() !== ws) return;
+        if ((network.getUserState()?.globalSceneId || 1) !== 3) await enterSceneWithContext(3);
+        if (network.getWs() === ws && (network.getUserState()?.globalSceneId || 1) === 3) {
+            viewHold = { until: Date.now() + holdMs, ws };
+            scheduleViewHoldTimer();
+        }
+    }, { priority: true });
+}
+
 function inScene(run: (sceneRestaurant: any) => Promise<any>): Promise<any> {
     // priority: 面板手动读取/操作优先于后台自动化队列；若已在自动化任务内调用则仍按重入直接执行。
     return runExclusiveAutomationTask('restaurant.scene', async () => {
         if (!isUnlocked()) throw Object.assign(new Error('餐厅尚未解锁'), { code: 'RESTAURANT_LOCKED' });
+        if (viewHold && Date.now() >= viewHold.until) await releaseViewHoldIfExpired();
         const previous = network.getUserState().globalSceneId || 1;
         const socket = network.getWs();
         let result: any;
@@ -163,4 +234,14 @@ function inScene(run: (sceneRestaurant: any) => Promise<any>): Promise<any> {
     }, { priority: true });
 }
 
-module.exports = { rpc, rpcActivity, inScene, isUnlocked, withFriendRestaurant };
+module.exports = {
+    rpc,
+    rpcActivity,
+    inScene,
+    isUnlocked,
+    withFriendRestaurant,
+    holdSceneForViewing,
+    releaseViewHoldIfExpired,
+    getViewHoldStatus,
+    VIEW_HOLD_MS,
+};

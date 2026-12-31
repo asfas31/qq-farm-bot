@@ -26,6 +26,13 @@ const { readPushChannels } = require('../config/push-channels');
 const { sendPushChannels } = require('./push');
 const { buildCard } = require('./push-format');
 const { readLedger } = require('./currency-ledger');
+const {
+    LEDGER_RETRY_MS,
+    emptyLedgerBatch,
+    addLedgerEntry,
+    buildLedgerDigestCard,
+    isLedgerBatchDue,
+} = require('./ledger-push-summary');
 const { createModuleLogger } = require('./logger');
 
 const logger = createModuleLogger('bot-notify');
@@ -323,61 +330,75 @@ async function checkExpiringUsers(cfg: any, today: string): Promise<void> {
     }
 }
 
-// ---------------- 流水推送：监听金币/点券/钻石/金豆流水（currency-ledger）的新增收支并推送 ----------------
-const CURRENCY_NAMES: Record<string, string> = { gold: '金币', coupon: '点券', diamond: '钻石', goldBean: '金豆' };
+// ---------------- 流水推送：监听金币/点券/钻石/金豆流水（currency-ledger）的新增收支并聚合推送 ----------------
+// 同一接收人（管理员 / 普通用户）名下所有账号的新增收支先累计，每 5 分钟最多合并成一张汇总卡片；
+// 同一账号同币种同原因的多次变动合并计数与净额，避免频繁操作把 QQ/推送渠道刷成 99+。
 // 登录校准、余额刷新、服务端推送等只是对账噪音，不算真正的收支流水
 const LEDGER_NOISE_REASONS = new Set(['login_sync', 'balance_refresh', 'server_push', 'read_only_fallback', 'unknown_method']);
 const LEDGER_STATE_FILE: string = getDataFile('ledger-push-state.json');
-let ledgerStateCache: Record<string, number> | null = null;
 
-function ledgerState(): Record<string, number> {
+interface LedgerPushState {
+    /** 每个账号已处理的 ledger 时间戳游标 */
+    accounts: Record<string, number>;
+    /** 待汇总批次：key 为接收人（admin 或 user:<用户ID>） */
+    pending: Record<string, any>;
+    /** 发送失败后的重试时间（毫秒时间戳），key 同 pending */
+    retryAt: Record<string, number>;
+}
+
+let ledgerStateCache: LedgerPushState | null = null;
+
+function ledgerState(): LedgerPushState {
     if (ledgerStateCache) return ledgerStateCache;
+    const state: LedgerPushState = { accounts: {}, pending: {}, retryAt: {} };
     try {
         const raw = JSON.parse(fs.readFileSync(LEDGER_STATE_FILE, 'utf8') || '{}');
-        ledgerStateCache = (raw && typeof raw === 'object' && raw.accounts && typeof raw.accounts === 'object') ? raw.accounts : {};
-    } catch {
-        ledgerStateCache = {};
-    }
-    return ledgerStateCache!;
+        if (raw && typeof raw === 'object') {
+            // 兼容旧版 { accounts: { id: timestamp } } 状态文件
+            if (raw.accounts && typeof raw.accounts === 'object') state.accounts = raw.accounts;
+            if (raw.pending && typeof raw.pending === 'object') state.pending = raw.pending;
+            if (raw.retryAt && typeof raw.retryAt === 'object') state.retryAt = raw.retryAt;
+        }
+    } catch {}
+    ledgerStateCache = state;
+    return state;
 }
 
 function saveLedgerState(): void {
     try {
         ensureDataDir();
         try { fs.mkdirSync(path.dirname(LEDGER_STATE_FILE), { recursive: true }); } catch {}
+        const state = ledgerState();
         const tmp = `${LEDGER_STATE_FILE}.${process.pid}.tmp`;
-        fs.writeFileSync(tmp, JSON.stringify({ accounts: ledgerState() }), 'utf8');
+        fs.writeFileSync(tmp, JSON.stringify({ accounts: state.accounts, pending: state.pending, retryAt: state.retryAt }), 'utf8');
         fs.renameSync(tmp, LEDGER_STATE_FILE);
     } catch {}
 }
 
+/** 判断某接收人当前是否允许接收流水推送（管理员走全局事件开关，普通用户走自己的推送配置）。 */
+function ledgerRecipientEligible(recipient: string, adminOn: boolean): { ok: boolean, userId?: string } {
+    if (recipient === 'admin') return { ok: adminOn };
+    const userId = recipient.replace(/^user:/, '');
+    try {
+        const cfg = userStore.getUserPushConfig(userId);
+        const ok = !!(cfg && cfg.notifyEnabled !== false && cfg.notificationTypes && cfg.notificationTypes.ledger !== false && enabledChannelsOf(cfg).length);
+        return { ok, userId };
+    } catch {
+        return { ok: false, userId };
+    }
+}
+
+/** 兼容旧调用：把一段原始流水条目按单账号汇总成同款卡片。 */
 function buildLedgerCard(accountName: string, entries: any[]): { title: string, content: string } {
-    const byCurrency: Record<string, any[]> = {};
-    for (const e of entries) {
-        const cur = String(e.currency || 'gold');
-        (byCurrency[cur] = byCurrency[cur] || []).push(e);
+    const batch = emptyLedgerBatch(Date.now());
+    for (const entry of entries || []) {
+        addLedgerEntry(batch, { id: 'single', name: String(accountName || '账号') }, entry);
     }
-    const lines: string[] = [];
-    lines.push(`账号：${accountName}`);
-    for (const [cur, list] of Object.entries(byCurrency)) {
-        lines.push(`【${CURRENCY_NAMES[cur] || cur}】`);
-        for (const e of list) {
-            const t = new Date(Number(e.ts) || Date.now());
-            const hms = `${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}`;
-            const reason = String(e.summaryLabel || e.reason || '变动').slice(0, 40);
-            const delta = Number(e.delta) || 0;
-            const sign = delta > 0 ? '+' : '-';
-            lines.push(`- ${hms} ${reason}：${sign}${Math.abs(delta)}（余额 ${Number(e.balanceAfter) || 0}）`);
-        }
-    }
-    const totalNet = entries.reduce((sum, e) => sum + (Number(e.delta) || 0), 0);
-    lines.push('【本次合计】');
-    lines.push(`- 共 ${entries.length} 笔，净变动 ${totalNet > 0 ? '+' : ''}${totalNet}`);
-    return { title: `💰 流水推送 · ${accountName}`, content: lines.join('\n') };
+    return buildLedgerDigestCard(batch.accounts);
 }
 
 let ledgerPolling = false;
-/** 检查所有账号的货币流水，把新出现的收支按账号汇总成一张卡片推送。返回本次推送条数（供测试/日志用）。 */
+/** 检查所有账号的货币流水：新增收支进入对应接收人的汇总批次，到期后每个接收人只发一条汇总卡片。返回本次发送条数。 */
 async function pollLedgerOnce(): Promise<number> {
     if (ledgerPolling) return 0;
     ledgerPolling = true;
@@ -387,20 +408,20 @@ async function pollLedgerOnce(): Promise<number> {
         const adminOn = cfg.enabled && cfg.events.ledger === true;
         let accounts: any[] = [];
         try { accounts = (store.getAccounts ? store.getAccounts().accounts : []) || []; } catch {}
-        if (!accounts.length) return 0;
         const state = ledgerState();
         const now = Date.now();
         let changed = false;
+
         for (const acc of accounts) {
             const id = String(acc.id || '');
             if (!id) continue;
-            if (typeof state[id] !== 'number') {
+            if (typeof state.accounts[id] !== 'number') {
                 // 第一次见到这个账号：只记起点，不补推历史流水
-                state[id] = now;
+                state.accounts[id] = now;
                 changed = true;
                 continue;
             }
-            const since = state[id];
+            const since = state.accounts[id];
             let entries: any[] = [];
             try { entries = readLedger(id, { days: 1, limit: 200 }).entries || []; } catch { continue; }
             if (!entries.length) continue;
@@ -412,24 +433,61 @@ async function pollLedgerOnce(): Promise<number> {
             const fresh = entries
                 .filter(e => Number(e.ts) > since && Number(e.delta) !== 0 && !LEDGER_NOISE_REASONS.has(String(e.reasonKey || '')))
                 .sort((a, b) => Number(a.ts) - Number(b.ts));
-            if (maxTs !== since) { state[id] = maxTs; changed = true; }
+            if (maxTs !== since) { state.accounts[id] = maxTs; changed = true; }
             if (!fresh.length) continue;
+
             const ownerId = String(acc.ownerId || 'admin');
-            const card = buildLedgerCard(String(acc.name || id), fresh.slice(-20));
+            const recipient = ownerId === 'admin' ? 'admin' : `user:${ownerId}`;
+            // 关闭流水推送 / 没有可用渠道时只推进游标不积压，避免重新打开时一次性补推旧流水
+            if (!ledgerRecipientEligible(recipient, adminOn).ok) continue;
+            if (!state.pending[recipient]) state.pending[recipient] = emptyLedgerBatch(now);
+            const batch = state.pending[recipient];
+            const accountInfo = { id, name: String(acc.name || id) };
+            for (const entry of fresh) addLedgerEntry(batch, accountInfo, entry);
+            changed = true;
+        }
+
+        for (const recipient of Object.keys(state.pending)) {
+            const batch = state.pending[recipient];
+            if (!batch || !batch.accounts || !Object.keys(batch.accounts).length) {
+                delete state.pending[recipient];
+                delete state.retryAt[recipient];
+                changed = true;
+                continue;
+            }
+            const eligible = ledgerRecipientEligible(recipient, adminOn);
+            if (!eligible.ok) {
+                // 已关闭对应开关或渠道：丢弃未发送批次，避免重新开启时补推旧账
+                delete state.pending[recipient];
+                delete state.retryAt[recipient];
+                changed = true;
+                continue;
+            }
+            if (!isLedgerBatchDue(batch, now, state.retryAt[recipient])) continue;
+            const card = buildLedgerDigestCard(batch.accounts);
             try {
-                if (ownerId === 'admin') {
-                    if (adminOn && await notifyEvent('ledger', { ...card, label: '流水推送' })) pushed++;
+                let ok = false;
+                if (recipient === 'admin') {
+                    ok = await notifyEvent('ledger', { ...card, key: 'ledger:digest', label: '流水汇总' });
+                } else {
+                    ok = await notifyUserEvent(String(eligible.userId), { ...card, key: 'ledger:digest', label: '流水汇总' });
                 }
-                else {
-                    const userCfg = userStore.getUserPushConfig(ownerId);
-                    if (userCfg && userCfg.notifyEnabled !== false && userCfg.notificationTypes && userCfg.notificationTypes.ledger !== false && enabledChannelsOf(userCfg).length) {
-                        if (await notifyUserEvent(ownerId, { ...card, key: `ledger:${id}:${maxTs}`, label: '流水推送' })) pushed++;
-                    }
+                if (ok) {
+                    delete state.pending[recipient];
+                    delete state.retryAt[recipient];
+                    pushed++;
+                } else {
+                    state.retryAt[recipient] = Date.now() + LEDGER_RETRY_MS;
+                    logger.warn(`流水汇总发送未成功（${recipient}），${Math.round(LEDGER_RETRY_MS / 60000)} 分钟后重试`);
                 }
+                changed = true;
             } catch (e: any) {
-                logger.warn(`流水推送异常（账号 ${acc.name || id}）: ${e?.message || e}`);
+                state.retryAt[recipient] = Date.now() + LEDGER_RETRY_MS;
+                changed = true;
+                logger.warn(`流水汇总推送异常（${recipient}）: ${e?.message || e}`);
             }
         }
+
         if (changed) saveLedgerState();
         return pushed;
     } catch (e: any) {
@@ -484,6 +542,7 @@ module.exports = {
     buildDigest,
     pollLedgerOnce,
     buildLedgerCard,
+    buildLedgerDigestCard,
     tick,
     startScheduler,
 };
